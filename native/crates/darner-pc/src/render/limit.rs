@@ -15,12 +15,23 @@ static MOST: AtomicU64 = AtomicU64::new(0);
 static BESIDE: AtomicBool = AtomicBool::new(false);
 /// So much stays free under the limit at the least.
 const FREE: u64 = 512 << 20;
+/// Room thresholds (DXGI local budget) for 4-tier VRAM governance:
+/// 6 GB-class (~5.0-5.8 GiB), 8 GB-class (~6.5-7.8 GiB), and 10-12 GB-class (~9.0-11.8 GiB).
+pub(super) const T0_ROOM: u64 = 6_000 << 20;
+pub(super) const T1_ROOM: u64 = 8_500 << 20;
+pub(super) const T2_ROOM: u64 = 12_500 << 20;
+/// Minimum VRAM cushion reserved on 6 GB-class cards.
+const T0_FREE: u64 = 640 << 20;
+/// Minimum VRAM cushion reserved on 8 GB-class and 10-12 GB-class cards before streamed resources stop growing / begin shrinking.
+const SMALL_CARD_FREE: u64 = 896 << 20;
 /// The card's memory is short when less than this is free of what Windows gives us.
 pub(super) const SHORT: u64 = 768 << 20;
 /// The most `DARNER_CARD_RESERVE_MB` may ask for in place of it, in MiB.
 const RESERVE_MOST: u64 = 4096;
 /// So much of the PC's memory, and of what Windows can promise of it, is left to others.
 const OTHERS: u64 = 2 << 30;
+/// Reduced system-RAM floor used only when VRAM is already critical/over budget, so dead RTs evacuate before WDDM evicts active GPU memory.
+const CRITICAL_OTHERS: u64 = 768 << 20;
 
 /// The game is to stay under so many MiB of the card's memory; none: under what Windows gives it. Counts at once.
 pub(crate) fn set_most(mib: Option<u64>) {
@@ -80,6 +91,30 @@ pub(super) fn left([used, room]: [u64; 2]) -> i64 {
     line as i64 - used as i64
 }
 
+/// What is left for `system::aim` before streamed resources stop growing or begin shrinking.
+/// Adapts across 6 GB (`<= T0_ROOM`), 8 GB (`<= T1_ROOM`), 10-12 GB (`<= T2_ROOM`), and 16+ GB cards
+/// so sudden cutscene or 1440p bursts do not slam into WDDM paging.
+pub(super) fn left_for_aim([used, room]: [u64; 2], kept_for_later: u64) -> i64 {
+    if room == 0 || room > T2_ROOM {
+        left([used.saturating_sub(kept_for_later), room])
+    } else if room <= T0_ROOM {
+        let reserve = (room / 8).max(T0_FREE);
+        let line = room.saturating_sub(reserve);
+        let effective = used.saturating_sub(kept_for_later / 2);
+        line as i64 - effective as i64
+    } else if room <= T1_ROOM {
+        let reserve = (room / 8).max(SMALL_CARD_FREE);
+        let line = room.saturating_sub(reserve);
+        let effective = used.saturating_sub(kept_for_later / 2);
+        line as i64 - effective as i64
+    } else {
+        let reserve = (room / 10).max(SMALL_CARD_FREE);
+        let line = room.saturating_sub(reserve);
+        let effective = used.saturating_sub(kept_for_later * 3 / 4);
+        line as i64 - effective as i64
+    }
+}
+
 /// Memory of the PC's own that only the card uses.
 pub(super) fn ordinary() -> D3D12_HEAP_PROPERTIES {
     D3D12_HEAP_PROPERTIES {
@@ -90,15 +125,28 @@ pub(super) fn ordinary() -> D3D12_HEAP_PROPERTIES {
     }
 }
 
-/// Whether the PC has so many bytes of its memory for the card, with enough left for everybody else.
-pub(super) fn ordinary_has(bytes: u64) -> bool {
+fn ordinary_has_with(avail_phys: u64, avail_page: u64, bytes: u64, reserve: u64) -> bool {
+    avail_phys.min(avail_page) >= bytes.saturating_add(reserve)
+}
+
+fn ordinary_has_reserve(bytes: u64, reserve: u64) -> bool {
     // SAFETY: a plain question with a structure that says how large it is.
     let said = unsafe {
         let mut all: MEMORYSTATUSEX = std::mem::zeroed();
         all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
         (GlobalMemoryStatusEx(&mut all) != 0).then_some(all)
     };
-    said.is_some_and(|all| all.ullAvailPhys.min(all.ullAvailPageFile) >= bytes + OTHERS)
+    said.is_some_and(|all| ordinary_has_with(all.ullAvailPhys, all.ullAvailPageFile, bytes, reserve))
+}
+
+/// Whether the PC has so many bytes of its memory for the card, with enough left for everybody else.
+pub(super) fn ordinary_has(bytes: u64) -> bool {
+    ordinary_has_reserve(bytes, OTHERS)
+}
+
+/// Same check with a tighter reserve when VRAM is already critical/over budget.
+pub(super) fn ordinary_has_under_pressure(bytes: u64) -> bool {
+    ordinary_has_reserve(bytes, CRITICAL_OTHERS)
 }
 
 #[cfg(test)]
@@ -119,5 +167,30 @@ mod tests {
         assert_eq!(left([4 * GIB, 10 * GIB]), 5 * GIB as i64);
         assert_eq!(left([4 * GIB, 4 * GIB]), -(FREE as i64));
         assert_eq!(left([GIB, 0]), -(GIB as i64));
+    }
+
+    #[test]
+    fn four_tier_aim_reserves_vram_cushion() {
+        const MIB: u64 = 1 << 20;
+        // 6 GB-class (5400 MiB budget): reserve = max(675, 640) = 675 MiB -> line 4725 MiB
+        assert!(left_for_aim([4500 * MIB, 5400 * MIB], 200 * MIB) > 0);
+        assert!(left_for_aim([4900 * MIB, 5400 * MIB], 200 * MIB) < 0);
+        // 8 GB-class (7052 MiB budget): reserve = 896 MiB -> line 6156 MiB
+        assert!(left_for_aim([6000 * MIB, 7052 * MIB], 240 * MIB) > 0);
+        assert!(left_for_aim([6400 * MIB, 7052 * MIB], 240 * MIB) < 0);
+        // 12 GB-class (11200 MiB budget): reserve = max(1120, 896) = 1120 MiB -> line 10080 MiB
+        assert!(left_for_aim([9800 * MIB, 11200 * MIB], 400 * MIB) > 0);
+        assert!(left_for_aim([10500 * MIB, 11200 * MIB], 400 * MIB) < 0);
+        // 16+ GB-class (15200 MiB budget): falls through to standard left([used - kept, room])
+        assert_eq!(left_for_aim([10_000 * MIB, 15_200 * MIB], 512 * MIB), left([10_000 * MIB - 512 * MIB, 15_200 * MIB]));
+    }
+
+    #[test]
+    fn ordinary_has_under_pressure_allows_evacuation_on_16gb_ram_pc() {
+        const MIB: u64 = 1 << 20;
+        assert!(!ordinary_has_with(1800 * MIB, 10_000 * MIB, 32 * MIB, OTHERS));
+        assert!(ordinary_has_with(1800 * MIB, 10_000 * MIB, 32 * MIB, CRITICAL_OTHERS));
+        assert!(!ordinary_has_with(700 * MIB, 10_000 * MIB, 32 * MIB, OTHERS));
+        assert!(!ordinary_has_with(700 * MIB, 10_000 * MIB, 32 * MIB, CRITICAL_OTHERS));
     }
 }

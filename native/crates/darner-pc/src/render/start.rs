@@ -134,6 +134,11 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let space = Arc::new(Space::new(&device)?);
     let near = rest_near(crate::engine::threads::one_queue(), card::radeon().is_some(), std::env::var("DARNER_PC_RENDER_NEAR").ok().as_deref());
     tracing::info!("PC renderer: targets and depth rest in {}", if near { "the graphics queue's own layout" } else { "COMMON" });
+    if card::radeon().is_some()
+        && let Some(health) = driver::amd_cache_health()
+    {
+        tracing::info!("PC renderer: {health}");
+    }
     let textures = Arc::new(Textures::new(&device)?.on_one_queue(near));
     let tables = Arc::new(space.near(TABLES)?);
     let files = Files::new(&device)?;

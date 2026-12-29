@@ -288,6 +288,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "+shadow_lift",
                 "exposure",
                 "color_temperature",
+                "color_filter",
                 "gamma",
                 "+probe_light",
                 "+neutral_probe",
@@ -3957,7 +3958,7 @@ fn view(s: &State) -> View {
             let impact=match s.opts[o].def.key {
                 "resolution"|"upscaler_mode"|"scaling_mode"|"reflection_quality"=>Some("High"),
                 "texture_detail"|"sharper_textures"|"motion_blur"|"frame_generation"=>Some("Medium"),
-                "exposure"|"color_temperature"|"gamma"|"upscaler_sharpening"=>Some("Low"),
+                "exposure"|"color_temperature"|"color_filter"|"gamma"|"upscaler_sharpening"=>Some("Low"),
                 _=>None,
             };
             if let Some(cost)=impact {row.push((format!("{cost} cost"),dmenu::Mark::Quiet));}
@@ -4223,7 +4224,7 @@ pub(super) fn simple(key: &str) -> bool {
     matches!(
         key,
         "resolution" | "frame_rate" | "frame_generation" | "frame_generator" | "reflex" | "frame_warp"
-            | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "texture_detail" | "motion_blur" | "exposure" | "color_temperature" | "gamma" | "reflection_quality" | "scaling_mode"
+            | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "texture_detail" | "motion_blur" | "exposure" | "color_temperature" | "color_filter" | "gamma" | "reflection_quality" | "scaling_mode"
     )
 }
 

@@ -221,9 +221,13 @@ fn reading_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6)
 }
 
-/// How much of the world the game should aim for at first with a card of so many bytes: for one with less than 10 GiB, a third of them.
+/// How much of the world the game should aim for at first with a card of so many bytes: for one with less than 10 GiB, a third of them (capped at 2200 MiB on 8 GB class cards to prevent WDDM thrashing).
 fn small_card(bytes: u64) -> Option<u64> {
-    (bytes != 0 && bytes < 10 << 30).then_some(bytes / 3)
+    if bytes == 0 || bytes >= 10 << 30 {
+        return None;
+    }
+    let third = bytes / 3;
+    Some(if bytes <= 8704 << 20 { third.min(2200 << 20) } else { third })
 }
 
 /// The engine begins a frame: once a second what it aims to have follows the room on the card, if that has little memory.

@@ -19,6 +19,7 @@ pub(crate) enum Who {
     Own,
     Dlss,
     Fsr,
+    Xess,
 }
 
 impl Who {
@@ -28,6 +29,7 @@ impl Who {
             Who::Own => true,
             Who::Dlss => super::dlss::there(),
             Who::Fsr => super::fsr::there(),
+            Who::Xess => super::xess_sr::there(),
         }
     }
 
@@ -36,12 +38,13 @@ impl Who {
             Who::Own => "the engine's own",
             Who::Dlss => "DLSS",
             Who::Fsr => "FSR",
+            Who::Xess => "XeSS",
         }
     }
 }
 
 /// Those of ours, the best first.
-const OURS: [Who; 2] = [Who::Dlss, Who::Fsr];
+const OURS: [Who; 3] = [Who::Dlss, Who::Fsr, Who::Xess];
 
 /// Whether there is one of ours at all.
 pub(super) fn any() -> bool {
@@ -84,7 +87,7 @@ pub(crate) fn ask_part(part: Option<f64>) {
 
 /// Whether the player wants one of ours, as far as is known before there is a card: whether it is to be had shows later.
 pub(super) fn may_be_ours() -> bool {
-    matches!(ASKED.load(Relaxed), NOTHING | 1 | 2)
+    matches!(ASKED.load(Relaxed), NOTHING | 1 | 2 | 3 | 4)
 }
 
 /// Who that number means: one that is not to be had leaves the engine's own.
@@ -93,6 +96,7 @@ fn meant(which: u32, there: impl Fn(Who) -> bool) -> Who {
         NOTHING => OURS.into_iter().find(|&w| there(w)),
         1 => Some(Who::Dlss),
         2 => Some(Who::Fsr),
+        3 | 4 => Some(Who::Xess),
         _ => None,
     };
     one.filter(|&w| there(w)).unwrap_or(Who::Own)
@@ -126,6 +130,7 @@ fn not_there(which: u32, there: impl Fn(Who) -> bool, file: bool) -> String {
         1 if there(Who::Fsr) => "DLSS is not in use: it does not start on this card. The game's own upscaler works instead. FSR works here.",
         1 => "DLSS is not in use: it does not start on this card. The game's own upscaler works instead.",
         2 if !there(Who::Fsr) => "FSR is not in use: its library was not loaded. The game's own upscaler works instead.",
+        3 | 4 if !there(Who::Xess) => "XeSS is not in use: libxess.dll was not found or failed to load. The game's own upscaler works instead.",
         _ => "",
     };
     said.into()
@@ -299,6 +304,7 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         super::dlss::install(&card.device);
         super::fsr::install(&card.device);
         super::xess::install();
+        super::xess_sr::install(&card.device);
         LOOKED.store(true, Relaxed);
     }
     super::generate::camera_is(base, hooks);
@@ -311,6 +317,10 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         unsafe { darner_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original) }.map_err(|e| format!("the engine: {what} at +{:#x}: {e}", f.rva))?;
     }
     tracing::info!("upscaler: {}", asked());
+    if !kept && super::card::radeon().is_some() && asked().who == Who::Fsr {
+        // SAFETY: `base` maps the title image and no thread executes its code yet.
+        unsafe { crate::engine::exposure::align_fsr_exposure(base) };
+    }
     // (Without rays it makes no picture, and the engine would keep a ray for each pixel for nothing: that stays until the game ends.)
     if asked().who == Who::Dlss && super::rr::on() && super::light::rays() {
         // SAFETY: by contract.
@@ -348,14 +358,15 @@ mod tests {
     #[test]
     fn the_menu_says_when_the_one_chosen_is_not_to_be_had() {
         let says = |which, has: &[Who], file| not_there(which, |who| has.contains(&who), file);
-        let both = [Who::Dlss, Who::Fsr];
-        for which in [NOTHING, 0, 1, 2, 3] {
+        let both = [Who::Dlss, Who::Fsr, Who::Xess];
+        for which in [NOTHING, 0, 1, 2, 3, 4] {
             assert_eq!(says(which, &both, false), "", "{which}");
         }
         assert!(says(1, &[Who::Fsr], false).contains("FSR works here"));
         assert!(!says(1, &[], false).contains("FSR"));
         assert!(says(1, &[Who::Fsr], true).contains("get-dlss"));
         assert!(says(2, &[Who::Dlss], false).starts_with("FSR is not in use"));
+        assert!(says(3, &[Who::Dlss], false).starts_with("XeSS is not in use"));
         // Nothing chosen, or off, asks for none of them.
         assert_eq!((says(NOTHING, &[], false), says(0, &[], false)), (String::new(), String::new()));
     }
@@ -369,10 +380,11 @@ mod tests {
 
     #[test]
     fn one_that_is_not_to_be_had_leaves_the_engine_s_own() {
-        let all = [NOTHING, 0, 1, 2, 3];
-        assert_eq!(all.map(|n| meant(n, |_| true)), [Who::Dlss, Who::Own, Who::Dlss, Who::Fsr, Who::Own]);
-        assert_eq!(all.map(|n| meant(n, |w| w == Who::Fsr)), [Who::Fsr, Who::Own, Who::Own, Who::Fsr, Who::Own]);
-        assert_eq!(all.map(|n| meant(n, |_| false)), [Who::Own; 5]);
+        let all = [NOTHING, 0, 1, 2, 3, 4, 99];
+        assert_eq!(all.map(|n| meant(n, |_| true)), [Who::Dlss, Who::Own, Who::Dlss, Who::Fsr, Who::Xess, Who::Xess, Who::Own]);
+        assert_eq!(all.map(|n| meant(n, |w| w == Who::Fsr)), [Who::Fsr, Who::Own, Who::Own, Who::Fsr, Who::Own, Who::Own, Who::Own]);
+        assert_eq!(all.map(|n| meant(n, |w| w == Who::Xess)), [Who::Xess, Who::Own, Who::Own, Who::Own, Who::Xess, Who::Xess, Who::Own]);
+        assert_eq!(all.map(|n| meant(n, |_| false)), [Who::Own; 7]);
     }
 
     #[test]

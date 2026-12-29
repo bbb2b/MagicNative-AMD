@@ -43,6 +43,8 @@ pub enum Target {
     Exposure,
     /// How warm the finished picture is: -1 (blue) to 1 (yellow).
     Warmth,
+    /// PengVIn natural-light color filter: 0 off, 1 on.
+    ColorFilter,
     HudPlacement,
     HudScale,
     /// The pictures frame generation makes to each of the title's frames
@@ -105,6 +107,7 @@ impl Target {
             Target::Sharpening => Some("0.2"),
             Target::Exposure => Some("0.0 EV"),
             Target::Warmth => Some("0%"),
+            Target::ColorFilter => Some("off"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
@@ -136,6 +139,7 @@ impl Target {
             | Target::HudScale
             | Target::Exposure
             | Target::Warmth
+            | Target::ColorFilter
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::UnderScreen
@@ -448,9 +452,9 @@ const DARNERS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS (RTX cards) or AMD FSR (FSR 4 where the card has it, else FSR 3.1). Off: the game's own upscaler, by the render scale.",
+        about: "What upscales the picture: NVIDIA DLSS (RTX cards), AMD FSR (FSR 4 where the card has it, else FSR 3.1), or Intel XeSS. Off: the game's own upscaler, by the render scale.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("xess", 4.0)],
         when: When::Reset,
         env: Some("DARNER_UPSCALER"),
     },
@@ -540,6 +544,16 @@ const DARNERS: &[Setting] = &[
         ],
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "color_filter",
+        page: Page::Picture,
+        label: "Natural color filter",
+        about: "Removes the title's warm yellow-green tint with highlight-preserving white balance, vibrance, and contrast (from PengVIn), not the interface over it.",
+        target: Target::ColorFilter,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("DARNER_COLOR_FILTER"),
     },
     Setting {
         key: "exposure",
@@ -951,7 +965,7 @@ mod unsaid {
     /// What F1 names of the picture's light, rate and textures is what the program takes, with the same value.
     #[test]
     fn the_picture_s_light_has_the_same_steps_in_both_tables() {
-        for key in ["exposure", "color_temperature", "stay_under_screen", "sharper_textures"] {
+        for key in ["exposure", "color_temperature", "color_filter", "stay_under_screen", "sharper_textures"] {
             let row = super::SETTINGS.iter().find(|s| s.key == key).unwrap();
             let program = darner_game::settings::SETTINGS.iter().find(|s| s.key == key).unwrap();
             for c in row.choices {

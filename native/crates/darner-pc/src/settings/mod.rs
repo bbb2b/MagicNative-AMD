@@ -418,6 +418,7 @@ fn tell(o: &Opt) {
         Target::HudScale => crate::render::laid::set_radar_scale(value.unwrap_or(1.0) as f32),
         Target::Exposure => crate::render::laid::set_exposure(value.unwrap_or(0.0) as f32),
         Target::Warmth => crate::render::laid::set_warmth(value.unwrap_or(0.0) as f32),
+        Target::ColorFilter => crate::render::laid::set_color_filter(value == Some(1.0)),
         Target::NeuralRendering => crate::render::neural::ask(value == Some(1.0)),
         Target::NeuralRenderingScale => crate::render::neural::ask_part(value.unwrap_or(1.0) as f32),
         Target::FrameGeneration => crate::render::generate::ask(value.unwrap_or(0.0) as u32),
@@ -1336,7 +1337,7 @@ mod tests {
         assert_eq!((value("nvapi_cvv"), value("frame_warp"), value("frame_warp_reach")), (Some(1.0), Some(1.0), Some(2.5)));
         assert_eq!((value("upscaler"), value("frame_generator"), value("frame_generation")), (None, None, Some(5.0)));
         let mut before = opts("upscaler = XeSS\nframe_generator = xess\nframe_generation = 2x\n");
-        assert_eq!(["upscaler", "frame_generator", "frame_generation"].map(|key| opt(&mut before, key).value()), [None, Some(5.0), Some(1.0)]);
+        assert_eq!(["upscaler", "frame_generator", "frame_generation"].map(|key| opt(&mut before, key).value()), [Some(3.0), Some(5.0), Some(1.0)]);
         assert_eq!(opt(&mut opts("upscaler = dlss-rr\n"), "upscaler").value(), opt(&mut opts("upscaler = dlss\n"), "upscaler").value());
         assert!(opt(&mut opts("upscaler = DLSS-RR\n"), "upscaler").value().is_some());
         let mut file = file::File::parse(theirs);

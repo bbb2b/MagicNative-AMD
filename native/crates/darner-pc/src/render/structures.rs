@@ -10,6 +10,30 @@ const BENCH: u64 = 32 << 20;
 const THREADS: u32 = 64;
 const TRIANGLES_A_THREAD: u32 = 2;
 
+/// Opt-in BLAS refit throttling (`DARNER_RT_UPDATE_SKIP=2..=4`): skips a portion of dynamic BLAS refits per frame
+/// while never skipping TLAS (`TOP`), initial builds, file structures, or compaction jobs.
+fn rt_update_skip() -> u64 {
+    static PERIOD: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *PERIOD.get_or_init(|| {
+        let period = std::env::var("DARNER_RT_UPDATE_SKIP")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&n| (2..=4).contains(&n))
+            .unwrap_or(0);
+        if period >= 2 {
+            tracing::info!("PC renderer: BLAS refit throttling enabled (1/{period} per frame, DARNER_RT_UPDATE_SKIP={period})");
+        }
+        period
+    })
+}
+
+pub(super) fn skip_blas_refit(job_kind: u32, again: bool, size_to: usize, of_file: bool, to: u64, frame: u64, period: u64) -> bool {
+    if period < 2 || !again || job_kind == TOP || size_to != 0 || of_file {
+        return false;
+    }
+    !frame.wrapping_add(to >> 12).is_multiple_of(period)
+}
+
 /// Memory of the card's for what lies between the engine's data and a structure: unpacked triangles and corners, the builder's own notes, and
 /// the sizes structures can be made smaller to. What one build wrote there is of no use to the next.
 pub(super) struct Bench {
@@ -74,14 +98,17 @@ impl Recorder {
     /// # Safety
     /// As [`Recorder::begin`]; records of the engine's.
     pub(crate) unsafe fn build(&mut self, records: &[usize], to: &[u64], again: &[u8]) {
+        let period = rt_update_skip();
+        let frame = if period >= 2 { self.shared().space.frames() } else { 0 };
         let job = |(i, (&record, &to)): (usize, (&usize, &u64))| {
             let again = again.get(i).is_some_and(|&a| a != 0);
             // SAFETY: the caller's.
             let (of, size_to) = unsafe { (get::<Inputs>(record + 0x28), get::<usize>(record + 0x20)) };
             let small = !again && of.kind != TOP && of.flags & ALLOW_COMPACTION != 0;
-            Job { of, to, again, size_to: if small { size_to } else { 0 }, of_file: false }
+            let size_to = if small { size_to } else { 0 };
+            (!skip_blas_refit(of.kind, again, size_to, false, to, frame, period)).then_some(Job { of, to, again, size_to, of_file: false })
         };
-        let jobs: Vec<Job> = records.iter().zip(to).enumerate().map(job).collect();
+        let jobs: Vec<Job> = records.iter().zip(to).enumerate().filter_map(job).collect();
         // SAFETY: the caller's.
         unsafe { self.structures(&jobs) };
     }
@@ -494,17 +521,17 @@ impl Recorder {
                 // a place of its own.)
                 batch.unpacking.sort_by_key(|r| r.step as u8);
                 run(&batch.unpacking);
-                rays::barrier(&list);
+                rays::barrier_compute_to_build(&list);
                 r.rays.counts.unpacked.fetch_add(batch.unpacking.iter().filter(|r| r.step != Step::Instances).count() as u64, Relaxed);
             }
             run(&batch.beside);
             let at_once = r.rays.at_once();
             if at_once.is_some() && !batch.beside.is_empty() {
-                rays::barrier(&list);
+                rays::barrier_compute_to_build(&list);
             }
             for (i, b) in batch.builds.iter().enumerate() {
                 if at_once.is_some_and(|most| i != 0 && i % most == 0) {
-                    rays::barrier(&list);
+                    rays::barrier_between_builds(&list);
                 }
                 self.crumb(|| format!("build {:#x} kind {} of {} flags {:#x}{}", b.to, b.of.kind, b.of.count, b.of.wanted(), if b.again { " again" } else { "" }));
                 let flags = if b.again { r.rays.again(b.of.wanted()) } else { b.of.wanted() };
@@ -544,7 +571,7 @@ impl Recorder {
                 copied = true;
             }
             if copied {
-                rays::barrier(&list);
+                rays::barrier_after_copy(&list);
             }
         }
         self.tracker.memory();

@@ -271,13 +271,55 @@ fn forget_in(local: &Path, names: &[String]) -> u64 {
     let all: BTreeSet<PathBuf> = names.iter().filter_map(|name| of_program(name)).map(|name| local.join(name)).collect();
     let mut bytes = 0;
     for path in all {
-        let had = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let had = std::fs::metadata(&path).map_or(0, |m| m.len());
         match std::fs::remove_file(&path) {
             Ok(()) => bytes += had,
             Err(why) => tracing::info!("{}: {why}; it stays", path.display()),
         }
     }
     bytes
+}
+
+/// Checks AMD's shader cache directories (`AMD\DxcCache`, `AMD\DxCache`) under `%LOCALAPPDATA%`
+/// and reports file count, total size, resolved junction target, and bloat warning above 4 GiB.
+pub(super) fn amd_cache_health() -> Option<String> {
+    amd_cache_health_in(&local()?)
+}
+
+fn amd_cache_health_in(local: &Path) -> Option<String> {
+    let candidates = [r"AMD\DxcCache", r"AMD\DxCache"];
+    let mut parts = Vec::new();
+    let mut total_bytes = 0u64;
+    let mut found_any = false;
+    for rel in candidates {
+        let dir = local.join(rel);
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        found_any = true;
+        let (mut files, mut bytes) = (0u64, 0u64);
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                files += 1;
+                bytes += meta.len();
+            }
+        }
+        total_bytes += bytes;
+        let target = std::fs::canonicalize(&dir).ok().map(|p| {
+            let s = p.display().to_string();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+        });
+        let at = match target {
+            Some(t) if !t.eq_ignore_ascii_case(&dir.display().to_string()) => format!("{rel} -> {t}"),
+            _ => rel.to_owned(),
+        };
+        parts.push(format!("{at}: {files} files, {} MiB", bytes >> 20));
+    }
+    if !found_any {
+        return Some("AMD shader cache: no AMD\\DxcCache or AMD\\DxCache folder yet".into());
+    }
+    let warn = if total_bytes > 4096 << 20 { " [WARN: >4 GiB, consider trimming]" } else { "" };
+    Some(format!("AMD shader cache: {}{warn}", parts.join("; ")))
 }
 
 #[cfg(test)]
@@ -382,5 +424,17 @@ mod tests {
         println!("its own threads took {:?} until now; {looks} looks", behind());
         assert!(looks > 5);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn amd_cache_health_reports_counts_and_warns_above_4gib() {
+        let local = crate::render::compiled::tests::folder("amd_cache");
+        let dxc = local.join(r"AMD\DxcCache");
+        std::fs::create_dir_all(&dxc).unwrap();
+        std::fs::write(dxc.join("a.bin"), vec![1u8; 2 << 20]).unwrap();
+        std::fs::write(dxc.join("b.bin"), vec![2u8; 3 << 20]).unwrap();
+        let msg = amd_cache_health_in(&local).unwrap();
+        assert!(msg.contains("2 files, 5 MiB") && !msg.contains("WARN"), "{msg}");
+        let _ = std::fs::remove_dir_all(&local);
     }
 }

@@ -29,7 +29,8 @@ cbuffer C : register(b0) {
 };
 SamplerState stretch : register(s0);
 
-static const uint COVERED = 1, UNDER_IS_PLAIN = 2, OVER_IS_PLAIN = 4;
+static const uint COVERED = 1, UNDER_IS_PLAIN = 2, OVER_IS_PLAIN = 4, COLOR_FILTER = 8;
+static const float3 CF_GAINS = float3(0.778306, 1.024143, 1.413642);
 
 float4 corner(uint i : SV_VertexID) : SV_Position {
     return float4(float2(i & 1, i >> 1) * 4.0 - 1.0, 0.0, 1.0);
@@ -53,6 +54,58 @@ float4 brought(float4 c, float white) {
         dot(l, float3(0.0690973, 0.9195404, 0.0113623)),
         dot(l, float3(0.0163914, 0.0880133, 0.8955953)));
     return float4(pq(wide * white) * covers, covers);
+}
+
+float3 srgb_decode(float3 e) {
+    e = saturate(e);
+    return select(e > 0.04045, pow((e + 0.055) / 1.055, 2.4), e / 12.92);
+}
+
+float3 srgb_encode(float3 l) {
+    l = max(l, 0.0);
+    return select(l > 0.0031308, 1.055 * pow(l, 1.0 / 2.4) - 0.055, l * 12.92);
+}
+
+float3 grade_linear(float3 c) {
+    float l = max(dot(c, float3(0.2126, 0.7152, 0.0722)), 0.0);
+    float fade = saturate((pow(l, 1.0 / 2.2) - 0.48) / 0.47);
+    float kept = 1.0 - fade;
+    c *= 1.0 + (CF_GAINS - 1.0) * kept;
+    l = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float hi = max(c.r, max(c.g, c.b));
+    float lo = min(c.r, min(c.g, c.b));
+    float s = (hi - lo) / max(hi, 1e-6);
+    float factor = 1.0 + 0.35 * (1.0 - 0.75 * fade) * (1.0 - s);
+    return saturate(l + (c - l) * factor);
+}
+
+float3 grade_curve(float3 e) {
+    e = saturate(e);
+    float3 a = pow(e, 1.12);
+    float3 b = pow(1.0 - e, 1.12);
+    float3 s = a / max(a + b, 1e-6);
+    float3 base = lerp(s, e, smoothstep(0.40, 0.65, e));
+    float3 hi = saturate((e - 0.5) * 2.0);
+    return saturate(base - 0.14 * hi * (1.0 - hi * hi));
+}
+
+float3 apply_color_filter(float3 c, float white) {
+    if (white > 0.0) {
+        float3 w2020 = max(nits_of(c) / white, 0.0);
+        float3 l = float3(
+            dot(w2020, float3(1.6605, -0.5876, -0.0728)),
+            dot(w2020, float3(-0.1246, 1.1329, -0.0083)),
+            dot(w2020, float3(-0.0182, -0.1006, 1.1187)));
+        l = max(l, 0.0);
+        float scale = max(1.0, max(l.r, max(l.g, l.b)));
+        float3 g = srgb_decode(grade_curve(srgb_encode(grade_linear(l / scale)))) * scale;
+        float3 wide = float3(
+            dot(g, float3(0.6274039, 0.3292830, 0.0433131)),
+            dot(g, float3(0.0690973, 0.9195404, 0.0113623)),
+            dot(g, float3(0.0163914, 0.0880133, 0.8955953)));
+        return pq(wide * white);
+    }
+    return grade_curve(srgb_encode(grade_linear(srgb_decode(c))));
 }
 
 // The radar and what belongs to it lie in this corner of the interface: left of the one, below the other.
@@ -121,6 +174,8 @@ float4 texel(float4 pixel : SV_Position) : SV_Target {
         float dark = saturate(1.0 - 2.0 * max(c.r, max(c.g, c.b)));
         c.rgb += lift * dark * dark;
     }
+    if (what & COLOR_FILTER)
+        c.rgb = apply_color_filter(c.rgb, white);
     if (what & COVERED) {
         Texture2D<float4> laid = ResourceDescriptorHeap[over];
         // (Two pixels of the black are under the interface's edge.)

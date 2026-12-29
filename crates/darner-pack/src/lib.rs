@@ -301,6 +301,10 @@ const FENCED: u64 = 0x5cf0_0dc3_9042_edaf;
 /// that the depth may be tested first; it does no more (`emit`, `lean_writes_outputs_alone`). One that is not named here is as it was, and right.
 static STOPS: [u64; 674] = include!("stops.rs");
 
+/// The compute programs with a loop that is left by its own end at the limit now, not out of the middle of the program (`emit/leave.rs`), as
+/// `darner shader-prints` found them for four kinds of card.
+static LOOPS: [u64; 1310] = include!("loops.rs");
+
 /// The programs that choose the far trees and plants, whose halves wait for each other before a group is taken off the count (the
 /// converter's own rules: `by_hash/code.rs`, "The far trees and plants").
 const PLANTS: [u64; 6] =
@@ -335,7 +339,7 @@ const SUBNORMAL: [u64; 3] = [0x7421_5959_5de9_348f, 0xb732_4d93_c0a2_2cfd, 0xe9c
 
 /// Whether the converter makes program `hash` otherwise than for the pack of the version before.
 fn anew(hash: u64) -> bool {
-    IDLE_SINCE.contains(&hash) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || PLANTS.contains(&hash) || [GRID, FENCED, GLASS, BALANCE, PANES].contains(&hash) || STOPS.binary_search(&hash).is_ok() || PATTERNS.binary_search(&hash).is_ok() || SUBNORMAL.contains(&hash) || emit::has_light_in_order(hash) || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
+    IDLE_SINCE.contains(&hash) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || PLANTS.contains(&hash) || [GRID, FENCED, GLASS, BALANCE, PANES].contains(&hash) || LOOPS.binary_search(&hash).is_ok() || STOPS.binary_search(&hash).is_ok() || PATTERNS.binary_search(&hash).is_ok() || SUBNORMAL.contains(&hash) || emit::has_light_in_order(hash) || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
 }
 
 /// Runs `f` with the rules for program `hash` alone.
@@ -1095,8 +1099,9 @@ mod tests {
     #[test]
     fn the_programs_that_stop_at_the_loops_limit_stand_in_order() {
         assert!(STOPS.is_sorted_by(|a, b| a < b));
-        assert!(anew(STOPS[0]) && anew(STOPS[STOPS.len() - 1]) && anew(FENCED) && anew(GLASS) && !anew(TURNS));
+        assert!(anew(STOPS[0]) && anew(STOPS[STOPS.len() - 1]) && anew(FENCED) && anew(GLASS) && anew(TURNS));
         assert!(PATTERNS.is_sorted() && anew(PATTERNS[0]) && anew(PATTERNS[54]));
+        assert!(LOOPS.is_sorted_by(|a, b| a < b) && anew(LOOPS[0]) && anew(LOOPS[LOOPS.len() - 1]));
     }
 
     #[test]
@@ -1119,7 +1124,7 @@ mod tests {
             bound(0x002e_93a6_cc2a_a355, Stage::Compute, false, b"ours, as it was"),
             bound(COUNTS[1], Stage::Compute, false, b"counting raw"),
             bound(IDLE_SINCE[0], Stage::Compute, false, b"reading anywhere"),
-            bound(TURNS, Stage::Compute, false, b"as the version before made it already"),
+            bound(0x1171_43a2_78e9_a631, Stage::Compute, false, b"as the version before made it already"),
         ];
         all.iter().for_each(|m| pack.put(m.hash, m).unwrap());
         pack.finish(&old).unwrap();
@@ -1128,7 +1133,7 @@ mod tests {
         bytes[damaged] ^= 1;
         std::fs::write(&old, bytes).unwrap();
         let before = Before::open(&old).unwrap();
-        let taken = [1, 2, 3, 4, 5, 6, 7, 0x002e_93a6_cc2a_a355, COUNTS[1], IDLE_SINCE[0], TURNS].map(|hash| before.has(hash).map_or(0, |made| made.len()));
+        let taken = [1, 2, 3, 4, 5, 6, 7, 0x002e_93a6_cc2a_a355, COUNTS[1], IDLE_SINCE[0], 0x1171_43a2_78e9_a631].map(|hash| before.has(hash).map_or(0, |made| made.len()));
         assert_eq!(taken, [1, 2, 2, 0, 1, 0, 1, 0, 0, 0, 1]);
         // Into the new pack, as they stood there; what is not there is made (here: of no container).
         let (next, out) = (at.0.join("next"), at.0.join("new.pack"));

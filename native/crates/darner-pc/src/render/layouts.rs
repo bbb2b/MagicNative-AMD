@@ -387,20 +387,38 @@ impl Tracker {
 
     /// The engine says how a part of a texture is used from here on: shaders write it, or not. `now`: the change is due (a list of ours is
     /// being recorded, and it is no target the part becomes, which binding it sees to).
-    pub(crate) fn state(&mut self, tex: &Arc<Tex>, range: Range, written: bool, now: bool) {
+    /// Returns `true` when `now` transitions every subresource of `range` from `Layout::Written` to `Layout::Home`, meaning the emitted
+    /// texture barrier already flushes UAV writes without needing an extra `GLOBAL_BARRIER(SYNC_ALL)`.
+    pub(crate) fn state(&mut self, tex: &Arc<Tex>, range: Range, written: bool, now: bool) -> bool {
         let to = if written && tex.written() { Layout::Written } else { Layout::Home };
         if to == Layout::Home && !self.states.contains_key(&tex.id) {
-            return;
+            return false;
         }
         let [mips, slices, _] = shape(tex);
         let state = self.entry(tex);
-        range.each(mips, slices).for_each(|i| state.want[i] = to);
+        let mut any = false;
+        let mut all_written = now && to == Layout::Home;
+        for i in range.each(mips, slices) {
+            state.want[i] = to;
+            if all_written {
+                any = true;
+                if state.now[i] != Layout::Written {
+                    all_written = false;
+                }
+            }
+        }
         if now {
             Self::turn(&mut self.pending, &mut self.memory, self.states.get_mut(&tex.id).expect("just there"), range, |_| to);
         }
         if self.bound.iter().any(|b| b.tex.id == tex.id) {
             self.settled = false;
         }
+        any && all_written
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_settled(&self) -> bool {
+        self.settled
     }
 
     /// What was written before is seen by what comes.
@@ -453,6 +471,9 @@ impl Tracker {
         if let Some(state) = self.states.get_mut(&tex.id) {
             Self::turn(&mut self.pending, &mut self.memory, state, range, |_| Layout::Home);
         }
+        if self.bound.iter().any(|b| b.tex.id == tex.id) {
+            self.settled = false;
+        }
     }
 
     /// Work that says itself what it does with a texture finds all of it in `COMMON`; [`Self::after_visit`] says that it is over.
@@ -465,6 +486,9 @@ impl Tracker {
         self.entry(tex);
         let state = self.states.get_mut(&tex.id).expect("just there");
         Self::turn(&mut self.pending, &mut self.memory, state, whole, |_| Layout::Open);
+        if self.bound.iter().any(|b| b.tex.id == tex.id) {
+            self.settled = false;
+        }
     }
 
     /// What was at home for a command goes back to what the engine said.
@@ -544,7 +568,16 @@ impl Tracker {
     }
 
     /// Puts the barriers that wait into the list.
+    #[inline(always)]
     pub(crate) fn emit(&mut self, list: &ID3D12GraphicsCommandList7) {
+        if self.pending.changes.is_empty() && !self.memory {
+            return;
+        }
+        self.emit_slow(list);
+    }
+
+    #[inline(never)]
+    fn emit_slow(&mut self, list: &ID3D12GraphicsCommandList7) {
         if self.pending.changes.is_empty() {
             if self.memory {
                 self.counts.emitted += u64::from(put(list, true, &[]));
@@ -1133,5 +1166,54 @@ mod tests {
         }
         let said = gpu.complaints();
         assert!(said.is_empty(), "{}", said.join(" | "));
+    }
+
+    #[test]
+    fn written_to_home_texture_barrier_covers_uav_flush_without_global_barrier() {
+        let Some(gpu) = Gpu::get() else { return };
+        let textures = Textures::new(&gpu.device).expect("textures");
+        let tex = texture(&textures, 1, 2, 28, UNORDERED);
+        let whole = Range::whole(&tex);
+        let slice0 = Range { mips: [0, 1], slices: [0, 1], planes: [0, 1] };
+        let mut t = Tracker::default();
+        t.enter();
+
+        // Transitioning already-Home texture to Home is not covered (returns false).
+        assert!(!t.state(&tex, whole, false, true));
+
+        // Transitioning to Written is not Written -> Home.
+        assert!(!t.state(&tex, slice0, true, true));
+        assert!(!t.state(&tex, whole, true, true));
+
+        // Deferred (now = false) is not covered.
+        assert!(!t.state(&tex, whole, false, false));
+
+        // Partial subset where only slice 0 was Written -> whole range is NOT all_written.
+        let mut t2 = Tracker::default();
+        t2.enter();
+        assert!(!t2.state(&tex, slice0, true, true));
+        assert!(!t2.state(&tex, whole, false, true));
+
+        // Full Written -> Home transition in a new batch returns true and does not set t3.memory.
+        let mut t3 = Tracker::default();
+        t3.enter();
+        gpu.run(|l| {
+            assert!(!t3.state(&tex, whole, true, true));
+            t3.emit(l);
+            assert!(!t3.memory);
+            assert!(t3.state(&tex, whole, false, true));
+            assert!(!t3.memory, "Written -> Home transition alone should not force a global barrier");
+            t3.emit(l);
+            t3.leave();
+            t3.emit(l);
+        });
+
+        // In-batch Home -> Written -> Home cancellation must still raise `memory` via Pending::push.
+        let mut t4 = Tracker::default();
+        t4.enter();
+        t4.memory = false;
+        assert!(!t4.state(&tex, whole, true, true));
+        assert!(t4.state(&tex, whole, false, true));
+        assert!(t4.memory, "in-batch Home -> Written -> Home cancellation must preserve global memory barrier");
     }
 }

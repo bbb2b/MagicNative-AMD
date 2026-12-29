@@ -439,7 +439,7 @@ fn drawn_on(gpu: &Gpu, pass: &mut Pass, canvas: Canvas, format: DXGI_FORMAT, whi
     }
 }
 
-const PLAIN: Wanted = Wanted { exposure: 0.0, warmth: 0.0, lift: 0.0, scale: 1.0, at_edge: false, radar: true };
+const PLAIN: Wanted = Wanted { exposure: 0.0, warmth: 0.0, color_filter: false, lift: 0.0, scale: 1.0, at_edge: false, radar: true };
 
 /// The radar's corner gets smaller, larger or goes to the edge; the rest of the interface stays where it is.
 #[test]
@@ -1211,4 +1211,39 @@ fn a_bright_picture_keeps_what_is_above_white() {
     assert!((brightest(&shot(3_400)) - 4.0).abs() < 0.1, "{}", brightest(&shot(3_400)));
     assert_eq!(brightest(&shot(1)), 1.0);
     assert_eq!(brightest(&Shot { white: 0.0, ..shot(3_400) }), 1.0);
+}
+
+#[test]
+fn color_filter_protects_highlights_and_leaves_interface() {
+    let Some(gpu) = Gpu::get() else { return };
+    const SIZE: [u32; 2] = [16, 4];
+    let textures = Textures::new(&gpu.device).unwrap();
+    let grey = |x: u32, _: u32| {
+        let v = if x == 15 { 255 } else { x * 16 };
+        0xff00_0000 | v * 0x01_0101
+    };
+    let under = texture(&gpu, &textures, 0x100, SIZE, 28, grey);
+    let over = texture(&gpu, &textures, 0x200, SIZE, 28, |_, y| if y == 0 { 0xff30_60c0 } else { 0 });
+    let mut pass = Pass::new(&gpu.device).unwrap();
+    pass.wanted = || Wanted { color_filter: true, ..PLAIN };
+    let shot = drawn(&gpu, &mut pass, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, 0.0, &under, false, Some(&over));
+    let mut prev_luma = -1.0f64;
+    for x in 0..16 {
+        let input = if x == 15 { 255 } else { (x * 16) as i32 };
+        let rgb = eight(at(&shot, x, 2));
+        let luma = 0.2126 * f64::from(rgb[0]) + 0.7152 * f64::from(rgb[1]) + 0.0722 * f64::from(rgb[2]);
+        assert!(luma + 0.5 >= prev_luma, "non-monotonic at {x}: {rgb:?}");
+        prev_luma = luma;
+        if (6..=8).contains(&x) {
+            assert!(rgb[2] > rgb[0], "midtone cooling at {x}: {rgb:?}");
+        }
+        if (12..=14).contains(&x) {
+            assert!(rgb[0] <= input && rgb[1] <= input && rgb[2] <= input + 2, "highlight protection at {x} (in={input}): {rgb:?}");
+        }
+        assert_eq!(at(&shot, x, 0), 0xff30_60c0, "the interface");
+    }
+    assert_eq!(eight(at(&shot, 0, 2)), [0, 0, 0]);
+    assert!(eight(at(&shot, 15, 2)).iter().all(|&c| c >= 253), "{:?}", eight(at(&shot, 15, 2)));
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
 }

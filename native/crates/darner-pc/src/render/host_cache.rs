@@ -14,6 +14,9 @@ const OFF: u64 = 0;
 const MAX_AUTO: u64 = 16 << 30;
 /// Memory left for Windows and the rest of the program before any cache is allowed.
 const RESERVE: u64 = 2 << 30;
+/// On <= 18 GiB RAM PCs, auto mode keeps 3 GiB free so the cache sheds memory before physical RAM hits `RAM low` (~14/16 GiB).
+const LOW_RAM_TOTAL: u64 = 18 << 30;
+const LOW_RAM_RESERVE: u64 = 3 << 30;
 const MIB: u64 = 1 << 20;
 
 const TIERS: [u64; 11] = [16 << 30, 12 << 30, 8 << 30, 6 << 30, 4 << 30, 3 << 30, 2 << 30, 1536 << 20, 1 << 30, 512 << 20, 256 << 20];
@@ -175,10 +178,12 @@ fn free_memory() -> Option<(u64, u64, u64)> {
     said.map(|all| (all.ullAvailPhys, all.ullAvailPageFile, all.ullTotalPhys))
 }
 
-/// The bytes that may be used with `used` already held by the cache. The cache's own bytes are added back so that
-/// filling the cache does not lower the very limit it is filling against.
-fn room(avail_phys: u64, avail_page: u64, used: u64) -> u64 {
-    avail_phys.saturating_add(used).min(avail_page.saturating_add(used)).saturating_sub(RESERVE)
+fn room_with(avail_phys: u64, avail_page: u64, used: u64, reserve: u64) -> u64 {
+    avail_phys.saturating_add(used).min(avail_page.saturating_add(used)).saturating_sub(reserve)
+}
+
+fn auto_reserve(total_phys: u64) -> u64 {
+    if total_phys <= LOW_RAM_TOTAL { LOW_RAM_RESERVE } else { RESERVE }
 }
 
 /// The most that automatic takes of a PC with so much memory: a quarter. (What is free as the world loads is not free for long on a PC
@@ -191,10 +196,10 @@ fn allowed_for(choice: u64, avail_phys: u64, avail_page: u64, total_phys: u64, u
     match choice {
         OFF => 0,
         AUTO => {
-            let room = room(avail_phys, avail_page, used).min(MAX_AUTO).min(quarter(total_phys));
+            let room = room_with(avail_phys, avail_page, used, auto_reserve(total_phys)).min(MAX_AUTO).min(quarter(total_phys));
             TIERS.iter().copied().filter(|&tier| tier <= room).max().unwrap_or(0)
         }
-        fixed => fixed.min(room(avail_phys, avail_page, used)),
+        fixed => fixed.min(room_with(avail_phys, avail_page, used, RESERVE)),
     }
 }
 
@@ -256,5 +261,13 @@ mod tests {
         assert_eq!(allowed_for(AUTO, 5 * GIB, 9 * GIB, 8 * GIB, 0), 2 * GIB);
         // A size the player chose is theirs.
         assert_eq!(allowed_for(8 * GIB, 11 * GIB, 20 * GIB, sixteen, 0), 8 * GIB);
+    }
+
+    #[test]
+    fn sixteen_gib_pc_sheds_auto_cache_before_hitting_ram_low() {
+        let sixteen = 16 * GIB - 100 * MIB;
+        assert_eq!(allowed_for(AUTO, 2 * GIB, 10 * GIB, sixteen, 1 * GIB), 0);
+        assert_eq!(allowed_for(AUTO, 4 * GIB, 10 * GIB, sixteen, 0), 1 * GIB);
+        assert_eq!(allowed_for(AUTO, 2 * GIB, 10 * GIB, 32 * GIB, 1 * GIB), 1 * GIB);
     }
 }

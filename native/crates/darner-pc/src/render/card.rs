@@ -29,6 +29,7 @@ struct Can {
     in_place: bool,
     /// Where a pixel lies in its triangle. (Programs for cards that may lack it are made without: `darner_pack::set_card`.)
     barycentrics: bool,
+    vrs: i32,
 }
 
 /// What the device says about one group of what it can; noughts if it does not know the group.
@@ -66,6 +67,7 @@ impl Radeon {
 
 static RADEON: OnceLock<Option<Radeon>> = OnceLock::new();
 static RDNA4: OnceLock<bool> = OnceLock::new();
+static VRS_TIER: OnceLock<i32> = OnceLock::new();
 
 /// Whether a card's maker and number are those of an RX 9000 card.
 fn rdna4(vendor: u32, device: u32) -> bool {
@@ -75,6 +77,10 @@ fn rdna4(vendor: u32, device: u32) -> bool {
 /// Whether the renderer's card is one of the RX 9000 series. (None is until there is one.)
 pub(super) fn is_rdna4() -> bool {
     RDNA4.get().copied().unwrap_or(false)
+}
+
+pub(super) fn vrs_tier() -> i32 {
+    VRS_TIER.get().copied().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -109,6 +115,7 @@ impl Can {
                 barriers: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>(device, D3D12_FEATURE_D3D12_OPTIONS12).EnhancedBarriersSupported.as_bool(),
                 in_place: cvv::there(device, vendor),
                 barycentrics: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS3>(device, D3D12_FEATURE_D3D12_OPTIONS3).BarycentricsSupported.as_bool(),
+                vrs: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>(device, D3D12_FEATURE_D3D12_OPTIONS6).VariableShadingRateTier.0,
             }
         }
     }
@@ -449,6 +456,7 @@ pub(super) fn make() -> Result<(), String> {
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
         renewed::drawn_with(said.VendorId, &name, driver, crate::panels::on_wine());
         RDNA4.get_or_init(|| rdna4(said.VendorId, said.DeviceId));
+        VRS_TIER.get_or_init(|| can.vrs);
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
         }
@@ -465,7 +473,7 @@ mod tests {
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {
         assert_eq!(Can::default().lacks().len(), 5);
-        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true, barycentrics: true };
+        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true, barycentrics: true, vrs: 0 };
         assert_eq!(enough.lacks(), Vec::<&str>::new());
         assert_eq!(Can { mesh: 0, barriers: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["mesh s", "enhanc"]);
         assert!([0, 10].iter().all(|&rays| Can { rays, ..enough }.lacks().is_empty()), "with ray tracing off");

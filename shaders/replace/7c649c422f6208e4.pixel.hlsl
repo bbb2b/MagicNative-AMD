@@ -754,6 +754,7 @@ void frag_main()
     uint _3412;
     uint _3413;
     uint _3414;
+    bool _m_is_sdr = asuint(asfloat(heap_bab(_4018).Load4(min(_4016, 2147483584u))).w) == 0u;
     if (_565)
     {
         uint _2556;
@@ -790,7 +791,16 @@ void frag_main()
             float _2548 = mad(CB1(976), _169, _170);
             precise float _172 = 2.4739310741424560546875f + _2548;
             precise float _173 = _164 - _2548;
-            _2556 = asuint(exp2(mad(asfloat((0.0f < _172) ? asuint(_2503.z) : asuint(_2503.y)), _172, mad(_2503.w, _173, _171))));
+            float _m_base_term = asfloat((0.0f < _172) ? asuint(_2503.z) : asuint(_2503.y)) * _172;
+            if (_m_is_sdr && (0.0f < _172) && (_m_base_term > 1.35f))
+            {
+                // Magic V4.0.1 SDR bilateral base ceiling: keeps indoor/normal scenes (<= +1.35 EV above 0.18)
+                // bit-exact while locking outdoor window base luminance to [0.60..0.92] at ANY indoor depth,
+                // leaving _173 high-frequency detail (cars/trees/road/sky) at 100% local contrast.
+                float _m_bo = min(_m_base_term - 1.35f, 64.0f);
+                _m_base_term = 1.35f + _m_bo / (_m_bo + 1.0f);
+            }
+            _2556 = asuint(exp2(_m_base_term + mad(_2503.w, _173, _171)));
         }
         float2 _2604 = CB4(64).xy;
         float _2605 = _2604.x;
@@ -825,9 +835,15 @@ void frag_main()
         precise float _179 = _1392 * _2708;
         precise float _180 = _1392 * _2709;
         precise float _181 = _1392 * _2710;
-        float _2720 = mad(_2605, (_1394 || (_2708 == 0.0f)) ? 0.0f : _179, (_2637 || (_2636 == 0.0f)) ? 0.0f : _174);
-        float _2721 = mad(_2605, (_1394 || (_2709 == 0.0f)) ? 0.0f : _180, (_2637 || (_2700 == 0.0f)) ? 0.0f : _178);
-        float _2722 = mad(_2605, (_1394 || (_2710 == 0.0f)) ? 0.0f : _181, (_2637 || (_2641 == 0.0f)) ? 0.0f : _175);
+        float _m_scene_r = (_2637 || (_2636 == 0.0f)) ? 0.0f : _174;
+        float _m_scene_g = (_2637 || (_2700 == 0.0f)) ? 0.0f : _178;
+        float _m_scene_b = (_2637 || (_2641 == 0.0f)) ? 0.0f : _175;
+        float _m_bloom_r = (_1394 || (_2708 == 0.0f)) ? 0.0f : _179;
+        float _m_bloom_g = (_1394 || (_2709 == 0.0f)) ? 0.0f : _180;
+        float _m_bloom_b = (_1394 || (_2710 == 0.0f)) ? 0.0f : _181;
+        float _2720 = mad(_2605, _m_bloom_r, _m_scene_r);
+        float _2721 = mad(_2605, _m_bloom_g, _m_scene_g);
+        float _2722 = mad(_2605, _m_bloom_b, _m_scene_b);
         precise float _182 = _2720 * TEXCOORD.z;
         bool _2724 = TEXCOORD.z == 0.0f;
         float _2726 = ((_2720 == 0.0f) || _2724) ? 0.0f : _182;
@@ -839,6 +855,40 @@ void frag_main()
         float _2739 = max_zero(_2726);
         float _2744 = max_zero(_2730);
         float _2749 = max_zero(_2734);
+        // Magic V4.0.1 SDR bloom soft-cap + EV-space highlight safety roll-off (HDR10 path untouched):
+        if (_m_is_sdr && !_2724)
+        {
+            float3 _m_se = float3(
+                max_zero((_m_scene_r == 0.0f) ? 0.0f : (_m_scene_r * TEXCOORD.z)),
+                max_zero((_m_scene_g == 0.0f) ? 0.0f : (_m_scene_g * TEXCOORD.z)),
+                max_zero((_m_scene_b == 0.0f) ? 0.0f : (_m_scene_b * TEXCOORD.z)));
+            float3 _m_be = float3(
+                max_zero((_m_bloom_r == 0.0f) ? 0.0f : (_2605 * _m_bloom_r * TEXCOORD.z)),
+                max_zero((_m_bloom_g == 0.0f) ? 0.0f : (_2605 * _m_bloom_g * TEXCOORD.z)),
+                max_zero((_m_bloom_b == 0.0f) ? 0.0f : (_2605 * _m_bloom_b * TEXCOORD.z)));
+            float _m_blum = mad(0.0722f, _m_be.z, mad(0.7152f, _m_be.y, 0.2126f * _m_be.x));
+            if (_m_blum > 0.14f)
+            {
+                // Leaves normal bloom (<= 0.14) untouched; caps deep-indoor milky glare veil at 0.30.
+                float _m_bover = min(_m_blum - 0.14f, 1024.0f);
+                float _m_bc = 0.14f + (_m_bover * 0.16f) / (_m_bover + 0.16f);
+                _m_be *= (_m_bc / _m_blum);
+            }
+            _2739 = _m_se.x + _m_be.x;
+            _2744 = _m_se.y + _m_be.y;
+            _2749 = _m_se.z + _m_be.z;
+            float _m_lum = mad(0.0722f, _2749, mad(0.7152f, _2744, 0.2126f * _2739));
+            if (_m_lum > 0.90f)
+            {
+                // C1-smooth EV-space roll-off (knee=0.90, max +1.0 EV -> ceiling 1.80 vs V3.9's 3.00).
+                float _m_ev = min(log2(_m_lum / 0.90f), 32.0f);
+                float _m_comp = 0.90f * exp2(_m_ev / (_m_ev + 1.0f));
+                float _m_scale = _m_comp / _m_lum;
+                _2739 *= _m_scale;
+                _2744 *= _m_scale;
+                _2749 *= _m_scale;
+            }
+        }
         uint _2820;
         uint _2821;
         uint _2822;
@@ -1158,6 +1208,19 @@ void frag_main()
         float _2379 = max_zero(_2358);
         float _2383 = max_zero(_2363);
         float _2387 = max_zero(_2368);
+        if (_m_is_sdr)
+        {
+            float _m_lum2 = mad(0.0722f, _2379, mad(0.7152f, _2387, 0.2126f * _2383));
+            if (_m_lum2 > 0.90f)
+            {
+                float _m_ev2 = min(log2(_m_lum2 / 0.90f), 32.0f);
+                float _m_comp2 = 0.90f * exp2(_m_ev2 / (_m_ev2 + 1.0f));
+                float _m_scale2 = _m_comp2 / _m_lum2;
+                _2383 *= _m_scale2;
+                _2387 *= _m_scale2;
+                _2379 *= _m_scale2;
+            }
+        }
         precise float _152 = 1.0f / mad(mad(_2383, _2350, _2351), _2383, _2374);
         precise float _153 = 1.0f / mad(mad(_2379, _2350, _2351), _2379, _2374);
         precise float _154 = 1.0f / mad(mad(_2387, _2350, _2351), _2387, _2374);
@@ -1396,7 +1459,7 @@ void frag_main()
     float _4073 = asfloat(_3974);
     float _4074 = mad(0.07209999859333038330078125f, _4073, mad(0.2125000059604644775390625f, _4071, (_4068 == 0.0f) ? 0.0f : _301));
     uint _4075 = asuint(_4074);
-    bool _4076 = asuint(asfloat(heap_bab(_4018).Load4(min(_4016, 2147483584u))).w) == 0u;
+    bool _4076 = _m_is_sdr;
     float _4077 = mad(heap_tex2darr(_2680).Load(int4(uint3(63u & uint(gl_FragCoord.x), 63u & uint(gl_FragCoord.y), _2673), 0u)).x, 2.0f, -1.0f);
     uint _4078 = asuint(_4077);
     uint _4096;

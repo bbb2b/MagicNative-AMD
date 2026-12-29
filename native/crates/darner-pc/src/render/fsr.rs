@@ -185,6 +185,21 @@ const _: () = {
 
 /// Where the picture goes, in [`Picture::textures`].
 pub(super) const OUT: usize = 6;
+/// `FFX_UPSCALE_ENABLE_AUTO_EXPOSURE`.
+const AUTO_EXPOSURE: u32 = 1 << 5;
+/// `2^10`: the title's exposure writer subtracts 10.0 EV before `v_exp_f32`, so `colour_p50 * exposure.r` stays near `2^-10`.
+const TITLE_EXPOSURE_EV_OFFSET: f32 = 1024.0;
+/// FidelityFX's `ComputeAutoExposureFromLavg` aims `(colour / pre_exposure) * exposure` at `1 / 9.6`.
+const FFX_EXPOSED_COLOUR_DIVISOR: f32 = 9.6;
+const TITLE_EXPOSURE_PRE_SCALE: f32 = FFX_EXPOSED_COLOUR_DIVISOR / TITLE_EXPOSURE_EV_OFFSET;
+
+fn effective_pre_exposure(raw: f32, uses_title_exposure: bool) -> f32 {
+    if !uses_title_exposure {
+        return raw;
+    }
+    let scaled = raw * TITLE_EXPOSURE_PRE_SCALE;
+    if scaled.is_normal() && scaled > 0.0 { scaled } else { TITLE_EXPOSURE_PRE_SCALE }
+}
 
 /// The library's functions. A context is for one thread at a time.
 struct Library {
@@ -313,6 +328,7 @@ unsafe extern "C" fn message(kind: u32, text: *const u16) {
 pub(super) struct Context {
     library: &'static Library,
     made: *mut c_void,
+    uses_title_exposure: bool,
 }
 
 // SAFETY: the library's name for something, used by one thread at a time (whoever holds the engine's contexts).
@@ -368,11 +384,12 @@ impl Context {
         if said != 0 || made.is_null() {
             return Err(format!("{:?} to {:?} is refused ({said})", engine.most, engine.output));
         }
-        let mut context = Context { library, made };
+        let mut context = Context { library, made, uses_title_exposure: engine.flags & AUTO_EXPOSURE == 0 };
         let mut provider = Provider { header: alone(PROVIDER), id: 0, name: std::ptr::null() };
         // SAFETY: the context just made, and a place for the answer.
         let named = unsafe { (library.query)(&mut context.made, &mut provider.header) } == 0;
-        tracing::info!("FSR: made for at most {:?} to {:?}, marks {:#x}: {}", engine.most, engine.output, engine.flags, text(if named { provider.name } else { std::ptr::null() }));
+        let exposure_mode = if context.uses_title_exposure { "title exposure" } else { "auto exposure" };
+        tracing::info!("FSR: made for at most {:?} to {:?}, marks {:#x} ({exposure_mode}): {}", engine.most, engine.output, engine.flags, text(if named { provider.name } else { std::ptr::null() }));
         Ok(context)
     }
 
@@ -408,6 +425,9 @@ impl Context {
         picture.list = list.as_raw();
         for (n, (named, texture)) in picture.textures.iter_mut().zip(textures).enumerate() {
             *named = texture.map_or(NONE, |t| describe(t, if n == OUT { WRITTEN } else { READ }));
+        }
+        if self.uses_title_exposure && textures[3].is_some() {
+            picture.pre_exposure = effective_pre_exposure(picture.pre_exposure, true);
         }
         (picture.sharpen, picture.sharpness) = (u8::from(sharpness > 0.0), sharpness);
         // SAFETY: by contract.

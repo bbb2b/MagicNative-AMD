@@ -15,6 +15,7 @@ pub(crate) mod cutscene_question;
 pub mod finer;
 pub mod effects;
 mod event_room;
+pub(crate) mod exposure;
 mod fast_sim;
 pub mod first_person;
 mod hair_shadow;
@@ -130,6 +131,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         shared_shader::install(base)?;
         water_order::install(base)?;
         hair_shadow::install(base)?;
+        exposure::install(base);
     }
     cutscene_bars::install(base);
     // SAFETY: by contract.

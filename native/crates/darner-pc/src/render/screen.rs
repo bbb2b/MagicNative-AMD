@@ -1316,6 +1316,7 @@ impl Pass {
         const COVERED: u32 = 1;
         const UNDER_IS_PLAIN: u32 = 2;
         const OVER_IS_PLAIN: u32 = 4;
+        const COLOR_FILTER: u32 = 8;
         let pipeline = self.pipeline(device, format, false)?;
         let slot = 2 * (n % IN_THE_AIR as u32);
         // SAFETY: the caller's; the slots are this list's alone.
@@ -1342,6 +1343,9 @@ impl Pass {
                 what |= COVERED | if bright && !over.bright { OVER_IS_PLAIN } else { 0 };
             }
             let wanted = (self.wanted)();
+            if wanted.color_filter {
+                what |= COLOR_FILTER;
+            }
             let size = canvas.picture;
             let own = laid.over.as_ref().map_or(size, |over| {
                 let desc = over.texture.GetDesc();

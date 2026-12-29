@@ -20,6 +20,13 @@ pub(crate) fn set_exposure(ev: f32) {
 
 /// How warm it is, the bits of it.
 static WARMTH: AtomicU32 = AtomicU32::new(0);
+/// Natural color filter (PengVIn's highlight-preserving white balance, vibrance, and contrast).
+static COLOR_FILTER: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables the natural color filter on the world picture.
+pub(crate) fn set_color_filter(on: bool) {
+    COLOR_FILTER.store(on, Relaxed);
+}
 
 /// The picture under the interface is bluer (down to -1) or yellower (up to 1; 0: as the engine made it).
 pub(crate) fn set_warmth(warmth: f32) {
@@ -65,6 +72,7 @@ pub(super) struct Wanted {
     pub(super) exposure: f32,
     /// -1 to 1.
     pub(super) warmth: f32,
+    pub(super) color_filter: bool,
     pub(super) scale: f32,
     pub(super) at_edge: bool,
     /// There is a radar.
@@ -80,6 +88,7 @@ impl Wanted {
         Wanted {
             exposure: f32::from_bits(EXPOSURE.load(Relaxed)),
             warmth: f32::from_bits(WARMTH.load(Relaxed)),
+            color_filter: COLOR_FILTER.load(Relaxed),
             scale: f32::from_bits(RADAR.load(Relaxed)),
             at_edge: AT_EDGE.load(Relaxed),
             lift: f32::from_bits(LIFT.load(Relaxed)),
@@ -133,7 +142,7 @@ mod tests {
 
     #[test]
     fn the_radar_moves_only_if_it_is_there_and_somebody_wants_it() {
-        let w = |scale, at_edge, radar| Wanted { exposure: 0.0, warmth: 0.0, lift: 0.0, scale, at_edge, radar };
+        let w = |scale, at_edge, radar| Wanted { exposure: 0.0, warmth: 0.0, color_filter: false, lift: 0.0, scale, at_edge, radar };
         let (own, usual, ultra) = ([3840, 2160], [2560, 1440], [3440, 1440]);
         assert_eq!(w(1.0, false, true).places(usual, own), [1.0, 0.0, 0.0]);
         assert_eq!(w(1.0, true, true).places(usual, own), [1.0, 0.0, 0.0], "the edges are the same");

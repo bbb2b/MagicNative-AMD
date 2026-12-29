@@ -386,6 +386,63 @@ pub(super) fn barrier(list: &ID3D12GraphicsCommandList7) {
     unsafe { list.Barrier(&[group]) };
 }
 
+/// Scoped barrier between compute unpacking/beside dispatches and acceleration structure builds.
+pub(super) fn barrier_compute_to_build(list: &ID3D12GraphicsCommandList7) {
+    let g = D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+        SyncAfter: D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+        AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        AccessAfter: D3D12_BARRIER_ACCESS(
+            D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0
+                | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ.0,
+        ),
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_GLOBAL,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &g },
+    };
+    // SAFETY: a list of the caller's; the barrier lives for the call.
+    unsafe { list.Barrier(&[group]) };
+}
+
+/// Scoped barrier between RDNA2 batches of acceleration structure builds.
+pub(super) fn barrier_between_builds(list: &ID3D12GraphicsCommandList7) {
+    let g = D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+        SyncAfter: D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+        AccessBefore: D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+        AccessAfter: D3D12_BARRIER_ACCESS(
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE.0
+                | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ.0,
+        ),
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_GLOBAL,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &g },
+    };
+    // SAFETY: a list of the caller's; the barrier lives for the call.
+    unsafe { list.Barrier(&[group]) };
+}
+
+/// Scoped barrier after compacted-size buffer copies.
+pub(super) fn barrier_after_copy(list: &ID3D12GraphicsCommandList7) {
+    let g = D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC_COPY,
+        SyncAfter: D3D12_BARRIER_SYNC_ALL,
+        AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
+        AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_GLOBAL,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &g },
+    };
+    // SAFETY: a list of the caller's; the barrier lives for the call.
+    unsafe { list.Barrier(&[group]) };
+}
+
 /// The API's description of a build's inputs. (`descriptions` has to live as long as it is used.)
 pub(super) fn inputs(kind: u32, flags: u32, count: u32, instances: u64, descriptions: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {

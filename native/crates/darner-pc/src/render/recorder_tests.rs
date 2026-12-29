@@ -418,6 +418,17 @@ fn only_the_far_windows_wait_unasked() {
 }
 
 #[test]
+fn selective_vrs_targets_only_effects_and_never_gbuffer_or_ui() {
+    assert!(!selective_vrs_coarse(1, 10, true, 1), "1-RT deferred lighting must stay 1x1");
+    assert!(selective_vrs_coarse(2, 10, true, 1));
+    assert!(!selective_vrs_coarse(6, 10, true, 1), "G-buffer");
+    assert!(!selective_vrs_coarse(0, 10, true, 1), "depth-only");
+    assert!(!selective_vrs_coarse(2, 10, false, 1), "deferred resolve without depth");
+    assert!(!selective_vrs_coarse(2, 28, true, 1), "R8G8B8A8 UI");
+    assert!(!selective_vrs_coarse(2, 10, true, 4), "MSAA");
+}
+
+#[test]
 fn a_dispatch_reads_everything_the_engine_bound() {
     let _listed = listing::TESTED.lock().unwrap_or_else(|e| e.into_inner());
     for (flags, raw) in [(0, "plain_raw"), (1, "packed_raw")] {

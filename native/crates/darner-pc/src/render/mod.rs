@@ -147,6 +147,7 @@ pub(crate) mod views;
 pub(crate) mod warp;
 pub(crate) mod wine;
 pub(crate) mod xess;
+pub(crate) mod xess_sr;
 mod work;
 #[cfg(test)]
 pub(crate) mod testgpu;
@@ -255,7 +256,7 @@ pub(crate) fn card_memory_used() -> Option<[u64; 2]> {
 pub(crate) fn card_memory_left() -> Option<(i64, bool)> {
     let [used, room] = card::memory_to_fill()?;
     let later = handles::files().map_or(0, |files| files.kept_for_later());
-    Some((limit::left([used.saturating_sub(later), room]), limit::ordinary_has(0)))
+    Some((limit::left_for_aim([used, room], later), limit::ordinary_has(0)))
 }
 
 /// The card's name.

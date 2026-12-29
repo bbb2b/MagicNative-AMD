@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use darner_formats::texture::Layout;
@@ -51,6 +51,16 @@ const STEADY: Duration = Duration::from_secs(10);
 const APART: Duration = Duration::from_secs(300);
 /// Textures beside the card come back when there is room for them and so much more.
 const COMFORT: i64 = 512 << 20;
+/// Lower return margins across 6 GB / 8 GB / 10-12 GB cards so temporary spikes do not trap textures beside the card.
+const TINY_CARD_COMFORT: i64 = 64 << 20;
+const SMALL_CARD_COMFORT: i64 = 160 << 20;
+const MID_CARD_COMFORT: i64 = 256 << 20;
+/// Budget cutoff (10 GiB) at or below which larger texture heaps auto-size to 16 MiB (or 8 MiB <= 6 GB) to curb fragmentation.
+const AUTO_HEAP_MID_ROOM: u64 = 10_240 << 20;
+/// Minimum headroom required before draining a beside heap into already-free on-card stretches.
+const REPACK_HEADROOM: i64 = 128 << 20;
+/// Minimum cooldown before reversing RRB move direction (evict <-> return) unless huge headroom opens.
+const TURN_COOLDOWN: Duration = Duration::from_secs(4);
 /// Rows are laid out in buffers of so many bytes, of which there are so many while the card is busy with some.
 const CHUNK: u64 = 16 << 20;
 const CHUNKS: usize = 16;
@@ -157,15 +167,39 @@ impl Stretches {
     }
 }
 
+fn comfort_for(room: u64) -> i64 {
+    if room == 0 || room > limit::T2_ROOM {
+        COMFORT
+    } else if room <= limit::T0_ROOM {
+        TINY_CARD_COMFORT
+    } else if room <= limit::T1_ROOM {
+        SMALL_CARD_COMFORT
+    } else {
+        MID_CARD_COMFORT
+    }
+}
+
 /// Whether a heap of `heap` bytes is to become empty for want of room: one on the card (`Some(false)`), or one beside it, for there is room again
 /// (`Some(true)`). `left`: see [`Card::left`].
-fn turns(wanted: bool, left: i64, heap: u64) -> Option<bool> {
+fn turns(wanted: bool, left: i64, heap: u64, comfort: i64) -> Option<bool> {
     if left == i64::MAX {
         None
-    } else if left >= COMFORT + heap as i64 {
+    } else if left >= comfort + heap as i64 {
         Some(true)
     } else {
         (wanted && left < 0).then_some(false)
+    }
+}
+
+/// Prevents rapid evict<->return ping-pong across the RRB threshold while still allowing
+/// same-direction relief or immediate return when large headroom opens (>= 2 * comfort).
+fn turn_allowed(last: Option<(bool, Instant)>, dir: bool, left: i64, comfort: i64, heap: u64, now: Instant) -> bool {
+    match last {
+        Some((prev, at)) if prev != dir => {
+            now.saturating_duration_since(at) >= TURN_COOLDOWN
+                || (dir && left >= comfort.saturating_mul(2) + heap as i64)
+        }
+        _ => true,
     }
 }
 
@@ -191,24 +225,56 @@ struct Heap {
     ready: u64,
 }
 
-/// Bytes of a heap for the larger textures: `DARNER_PC_RENDER_TEXTURE_HEAP=8` or `16` (MiB), or [`HEAP`]. Windows looks for one piece of the card's memory
-/// for a heap, and where it finds none the heap lies in the PC's, whatever is free in all: on an RTX 2070 Super heaps of 32 MiB did from 6,272 MiB on, of 16
-/// from 6,720 and of 8 from 6,952.
-fn larger() -> u64 {
-    static BYTES: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
-        let bytes = said(std::env::var("DARNER_PC_RENDER_TEXTURE_HEAP").ok().as_deref());
-        tracing::info!("PC renderer: the files' larger textures lie in heaps of {} MiB", bytes >> 20);
-        bytes
-    });
-    *BYTES
+/// Queries the DXGI local memory budget for `device`, bounded by `limit::of`, or 0 if unavailable.
+fn device_room(device: &ID3D12Device) -> u64 {
+    // SAFETY: plain DXGI queries on a live D3D12 device.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else { return 0 };
+        let Ok(luid) = Ok::<_, windows::core::Error>(device.GetAdapterLuid()) else { return 0 };
+        let Ok(adapter) = factory.EnumAdapterByLuid::<IDXGIAdapter3>(luid) else { return 0 };
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        if adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).is_ok() {
+            limit::of(info.Budget)
+        } else {
+            0
+        }
+    }
 }
 
-fn said(mib: Option<&str>) -> u64 {
+/// Bytes of a heap for the larger textures: `DARNER_PC_RENDER_TEXTURE_HEAP=8`, `16`, or `32` (MiB), or auto-sized by DXGI budget
+/// (`8 MiB` for <= 6 GB, `16 MiB` for <= 10 GiB, `32 MiB` otherwise). Smaller heaps avoid WDDM contiguous allocation spillover.
+fn larger_for(room: u64) -> u64 {
+    let env = std::env::var("DARNER_PC_RENDER_TEXTURE_HEAP").ok();
+    let bytes = said_for(env.as_deref(), room);
+    static LOGGED: OnceLock<()> = OnceLock::new();
+    LOGGED.get_or_init(|| {
+        let mode = if env.as_deref().is_some_and(|v| matches!(v.trim(), "8" | "16" | "32")) {
+            "env"
+        } else if room > 0 {
+            "auto"
+        } else {
+            "default"
+        };
+        tracing::info!("PC renderer: the files' larger textures lie in heaps of {} MiB ({mode}, room={} MiB)", bytes >> 20, room >> 20);
+    });
+    bytes
+}
+
+fn said_for(mib: Option<&str>, room: u64) -> u64 {
     match mib.map(str::trim) {
         Some("8") => 8 << 20,
         Some("16") => 16 << 20,
+        Some("32") => 32 << 20,
+        _ if room == 0 => HEAP[1],
+        _ if room <= limit::T0_ROOM => 8 << 20,
+        _ if room <= AUTO_HEAP_MID_ROOM => 16 << 20,
         _ => HEAP[1],
     }
+}
+
+#[cfg(test)]
+fn said(mib: Option<&str>) -> u64 {
+    said_for(mib, 0)
 }
 
 /// How far the textures are with new heaps for those Windows moved out ([`Card::fetch_back`]).
@@ -762,12 +828,16 @@ pub(super) struct Card {
     back: Mutex<(Back, u64)>,
     /// What is left until textures go beside the card ([`limit::left`]), less what was made since that was looked at.
     left: AtomicI64,
+    /// Card VRAM budget (`room`) at the last DXGI query (0 if unknown).
+    room_bytes: AtomicU64,
     /// [`Self::given`].
     given: AtomicU64,
     /// The card was nearly full since the textures moved into new heaps the last time ([`Self::fetch_back`]).
     was_full: AtomicBool,
     /// When they began to, the last time.
     moved: Mutex<Option<Instant>>,
+    /// Direction and timestamp of the most recent RRB evict/return turn (anti-thrash cooldown).
+    last_turn: Mutex<Option<(bool, Instant)>>,
     room: Mutex<Room>,
     snapshots: Arc<SnapshotPool>,
     jobs: Mutex<Jobs>,
@@ -818,7 +888,8 @@ impl Drop for Card {
 
 impl Card {
     pub(super) fn new(device: &ID3D12Device) -> Result<Arc<Card>, String> {
-        Card::with_heaps(device, [HEAP[0], larger()])
+        let room = device_room(device);
+        Card::with_heaps(device, [HEAP[0], larger_for(room)])
     }
 
     fn with_heaps(device: &ID3D12Device, size: [u64; 2]) -> Result<Arc<Card>, String> {
@@ -846,9 +917,11 @@ impl Card {
                 keep_heaps: AtomicBool::new(crate::panels::on_wine()),
                 back: Mutex::default(),
                 left: AtomicI64::new(i64::MAX),
+                room_bytes: AtomicU64::new(0),
                 given: AtomicU64::new(0),
                 was_full: AtomicBool::new(false),
                 moved: Mutex::default(),
+                last_turn: Mutex::default(),
                 room: Mutex::default(),
                 snapshots: Arc::new(SnapshotPool::default()),
                 jobs: Mutex::default(),
@@ -1067,12 +1140,37 @@ impl Card {
                 continue;
             }
             let mut turned = false;
-            while let Some(from) = turns(limit::beside(), self.left.load(Relaxed), usual)
+            let left = self.left.load(Relaxed);
+            let comfort = comfort_for(self.room_bytes.load(Relaxed));
+            let now = Instant::now();
+            while let Some(from) = turns(limit::beside(), left, usual, comfort)
+                && turn_allowed(*lock(&self.last_turn), from, left, comfort, usual, now)
                 && (from || limit::ordinary_has(usual))
-                && let Some(h) = heaps.iter_mut().flatten().filter(|h| h.beside == from && rested(h) && closing + h.bytes <= usual).min_by_key(|h| h.used)
+                && let Some(h) = heaps
+                    .iter_mut()
+                    .flatten()
+                    .filter(|h| h.beside == from && rested(h) && (closing == 0 || closing + h.bytes <= usual) && (!from || left >= comfort + h.bytes as i64))
+                    .min_by_key(|h| h.used)
             {
                 (closing, turned) = (closing + h.bytes, true);
+                *lock(&self.last_turn) = Some((from, now));
                 moves.extend(h.close().into_iter().map(|t| (t, Moves::Away(None))));
+            }
+            if !turned
+                && left != i64::MAX
+                && left >= REPACK_HEADROOM.max(usual as i64)
+                && turn_allowed(*lock(&self.last_turn), true, left, comfort, usual, now)
+            {
+                while let Some(h) = heaps
+                    .iter_mut()
+                    .flatten()
+                    .filter(|h| h.beside && rested(h) && (closing == 0 || closing + h.bytes <= usual) && h.used + h.used / 4 <= free)
+                    .min_by_key(|h| h.used)
+                {
+                    (closing, turned) = (closing + h.bytes, true);
+                    *lock(&self.last_turn) = Some((true, now));
+                    moves.extend(h.close().into_iter().map(|t| (t, Moves::Away(None))));
+                }
             }
             if turned {
                 continue;
@@ -1088,7 +1186,8 @@ impl Card {
             for (_, n) in may {
                 let Some(h) = &heaps[n] else { continue };
                 // (Some is lost where the others have it in short stretches.)
-                let fits = free >= least && h.used <= h.bytes / 4 * 3 && h.used + h.used / 4 <= free.saturating_sub(h.bytes - h.used);
+                let max_fill = if short { h.bytes / 2 } else { h.bytes / 4 * 3 };
+                let fits = free >= least && h.used <= max_fill && h.used + h.used / 4 <= free.saturating_sub(h.bytes - h.used);
                 if !fits || promised.contains_key(&n) {
                     continue;
                 }
@@ -1217,6 +1316,7 @@ impl Card {
         let came = self.came();
         let comes: u64 = lock(&self.heaps).iter().flatten().flatten().filter(|h| h.ready > came).map(|h| h.bytes).sum();
         self.left.store(limit::left([used + comes, room]), Relaxed);
+        self.room_bytes.store(room, Relaxed);
         Some((room, used))
     }
 
@@ -2880,7 +2980,7 @@ mod tests {
             let all: Vec<_> = (0..8).map(|_| s.spawn(one)).collect();
             all.into_iter().flat_map(|t| t.join().expect("a thread")).collect()
         });
-        assert_eq!(lock(&card.heaps)[1].iter().flatten().count() as u64, (8 * 16 * bytes).div_ceil(HEAP[1]), "{}", card.line());
+        assert_eq!(lock(&card.heaps)[1].iter().flatten().count() as u64, (8 * 16 * bytes).div_ceil(card.size[1]), "{}", card.line());
         places.sort_by_key(|p| (p.heap, p.at));
         assert!(places.windows(2).all(|p| (p[0].heap, p[0].at) != (p[1].heap, p[1].at)));
         assert!(!card.making[1].load(Relaxed) && *lock(&card.asked) > 0, "none had its memory later");
@@ -2996,5 +3096,62 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         Worker::tidy(&card);
         assert_eq!(there(), [None, Some(false)]);
+    }
+
+    #[test]
+    fn four_tier_comfort_and_auto_texture_heap_sizing() {
+        const MIB: i64 = 1 << 20;
+        const U_MIB: u64 = 1 << 20;
+        assert_eq!(comfort_for(5400 * U_MIB), TINY_CARD_COMFORT);
+        assert_eq!(comfort_for(6719 * U_MIB), SMALL_CARD_COMFORT);
+        assert_eq!(comfort_for(11200 * U_MIB), MID_CARD_COMFORT);
+        assert_eq!(comfort_for(15200 * U_MIB), COMFORT);
+        assert_eq!(comfort_for(0), COMFORT);
+
+        assert_eq!(said_for(None, 0), 32 * U_MIB);
+        assert_eq!(said_for(None, 5400 * U_MIB), 8 * U_MIB);
+        assert_eq!(said_for(None, 6719 * U_MIB), 16 * U_MIB);
+        assert_eq!(said_for(None, 9500 * U_MIB), 16 * U_MIB);
+        assert_eq!(said_for(None, 11200 * U_MIB), 32 * U_MIB);
+        assert_eq!(said_for(None, 15200 * U_MIB), 32 * U_MIB);
+        assert_eq!(said_for(Some("8"), 15200 * U_MIB), 8 * U_MIB);
+        assert_eq!(said_for(Some("16"), 15200 * U_MIB), 16 * U_MIB);
+        assert_eq!(said_for(Some("32"), 5400 * U_MIB), 32 * U_MIB);
+
+        let room = 6719 * U_MIB;
+        let left_steady = limit::left([5780 * U_MIB, room]);
+        assert!((267 * MIB..268 * MIB).contains(&left_steady));
+        assert_eq!(turns(true, left_steady, HEAP[1], COMFORT), None);
+        let comfort = comfort_for(room);
+        assert_eq!(turns(true, left_steady, HEAP[0], comfort), Some(true));
+        assert_eq!(turns(true, left_steady, HEAP[1], comfort), Some(true));
+
+        let left_near = limit::left([5950 * U_MIB, room]);
+        assert!((97 * MIB..98 * MIB).contains(&left_near));
+        assert_eq!(turns(true, left_near, HEAP[1], comfort), None);
+        let left_over = limit::left([6100 * U_MIB, room]);
+        assert!((-53 * MIB..-52 * MIB).contains(&left_over));
+        assert_eq!(turns(true, left_over, HEAP[1], comfort), Some(false));
+
+        assert_eq!(turns(true, i64::MAX, HEAP[1], comfort), None);
+        assert_eq!(turns(true, i64::MAX, HEAP[1], COMFORT), None);
+    }
+
+    #[test]
+    fn turn_cooldown_prevents_ping_pong_but_allows_large_headroom_return() {
+        let now = Instant::now();
+        let comfort = SMALL_CARD_COMFORT;
+        let heap = 16 << 20;
+        // Same direction is always allowed immediately.
+        assert!(turn_allowed(Some((false, now)), false, -10, comfort, heap, now));
+        assert!(turn_allowed(Some((true, now)), true, comfort + heap as i64, comfort, heap, now));
+        // Opposite direction within TURN_COOLDOWN at normal margin is blocked.
+        assert!(!turn_allowed(Some((false, now)), true, comfort + heap as i64, comfort, heap, now + Duration::from_secs(2)));
+        assert!(!turn_allowed(Some((true, now)), false, -10, comfort, heap, now + Duration::from_secs(2)));
+        // Opposite direction after TURN_COOLDOWN is allowed.
+        assert!(turn_allowed(Some((false, now)), true, comfort + heap as i64, comfort, heap, now + TURN_COOLDOWN));
+        assert!(turn_allowed(Some((true, now)), false, -10, comfort, heap, now + TURN_COOLDOWN));
+        // Large headroom (>= 2 * comfort + heap) allows immediate return even within cooldown.
+        assert!(turn_allowed(Some((false, now)), true, comfort * 2 + heap as i64, comfort, heap, now + Duration::from_secs(1)));
     }
 }

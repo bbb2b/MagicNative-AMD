@@ -57,7 +57,7 @@ fn the_medium_one_has_what_one_looks_at_most() {
     };
     let said = |label, value: &str, part, warn| (label, value.to_owned(), part, warn);
     assert_eq!(meters(&of), [said("GPU", "97%", 97, false), said("VRAM", "8.6 / 11.0 GB", 78, false), said("CPU", "55%", 55, false), said("RAM", "18.6 / 31 GB", 60, false)]);
-    assert_eq!(values(&of.rows), [("1% low", "32 FPS"), ("Longest", "31 ms"), ("Upscaler", "DLSS"), ("Output", "2560 \u{d7} 1440"), ("Shaders", "12 queued")]);
+    assert_eq!(values(&of.rows), [("1% low", "32 FPS"), ("Longest", "31 ms"), ("Limit", "Shader compile"), ("Upscaler", "DLSS"), ("Output", "2560 \u{d7} 1440"), ("Shaders", "12 queued")]);
     assert!(of.graphs.is_none() && of.below.is_empty());
     let gb = |n: f64| (n * f64::from(1 << 30)) as u64;
     facts.card = Some([[gb(10.8), gb(11.0)], [0, gb(8.0)]]);
@@ -258,4 +258,30 @@ fn pictures_of_every_size() {
             std::fs::write(folder.join(format!("{name}-{}{}.png", picture[1], ["", "-bright"][bright])), render::pictures::png(size, &texels)).unwrap();
         }
     }
+}
+
+#[test]
+fn bottleneck_summary_covers_all_six_states() {
+    let mut f = Facts::default();
+    assert_eq!(f.bottleneck_summary(), None);
+
+    let gb = |n: f64| (n * f64::from(1 << 30)) as u64;
+    f.numbers.frame = Some(14.0);
+    f.numbers.card = Some(75.0);
+    assert_eq!(f.bottleneck_summary().map(|(s, _)| s), Some("Balanced"));
+
+    f.numbers.frame = Some(25.0);
+    assert_eq!(f.bottleneck_summary().map(|(s, _)| s), Some("CPU / record bound"));
+
+    f.numbers.card = Some(95.0);
+    assert_eq!(f.bottleneck_summary().map(|(s, _)| s), Some("GPU bound"));
+
+    f.memory = Some(Memory { game: gb(8.0), committed: gb(12.0), free: gb(1.5), all: gb(16.0), left: gb(20.0) });
+    assert_eq!(f.bottleneck_summary().map(|(s, _)| s), Some("RAM low"));
+
+    f.card = Some([[gb(7.5), gb(8.0)], [0, gb(8.0)]]);
+    assert_eq!(f.bottleneck_summary().map(|(s, _)| s), Some("VRAM pressure"));
+
+    f.numbers.waiting = 4;
+    assert_eq!(f.bottleneck_summary().map(|(s, _)| s), Some("Shader compile"));
 }

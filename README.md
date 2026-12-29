@@ -1,71 +1,100 @@
-# Darner
+# MagicNative-AMD v1.0.0
 
-Darner makes a Windows program from an Xbox Series title, on your PC, from files you supply: the title's own x86-64 code and shaders become PC ones, and what the console's system did is done by Windows and Darner.
+**AMD Radeon Edition — Windows Native D3D12 Compatibility Layer for GTA VI (`b99f876b` / Xbox Series v1.0.2.1)**
 
-**This repository contains no game files, code or assets.** Darner is an independent compatibility tool. It is not affiliated with, endorsed by, or sponsored by any game publisher or developer. Game names and other marks, when used, identify compatibility targets or third-party projects; their owners retain all rights. You need your own lawfully obtained copy of any supported game. Darner does not provide or authorize access to game content.
+> **Disclaimer:** **This repository contains no game files, code, or assets.** MagicNative-AMD is an independent open-source fork of [TrustNo1/Darner](https://git.gtahub.st/TrustNo1/Darner) (`v2026.12.28.01`, GPL-3.0-or-later). It is not affiliated with, endorsed by, or sponsored by any game publisher or developer. You must supply your own lawfully obtained console dump.
 
-> **Branch `base-next`:** Darner on its new base. It is being set up and has no release yet. Releases and support for players stay on `main` until it switches. See [CARRY.md](CARRY.md) for the features still to bring over and [PARITY.md](PARITY.md) for the checks before the switch.
+[中文简介](#中文简介) · [AMD Support Matrix](#amd-radeon-support-matrix) · [Verified Benchmarks](#verified-benchmarks) · [Build & Release](#building-from-source) · [License & Credits](#license-and-credits)
 
-- Help and bug reports: the Darner Fluxer server and the repository's issues (attach `darner zip-logs`).
+---
 
-## Documentation
+## Key Features (`MagicNative-AMD v1.0.0`)
 
-| Guide | What it covers |
-|---|---|
-| [Setup and save migration](docs/setup-and-quickstart.md) | Folder layout, `nv-profile`, `series-s` / `series-x`, laptop GPU choice, save transfers |
-| [Troubleshooting](docs/troubleshooting-and-crashes.md) | Exit codes and crash offsets |
-| [Controls and input](docs/controls-and-input.md) | Mouse and keyboard, DualSense, `controls.ini`, `mods\` |
-| [Achievements](docs/achievements.md) | Unlock notices, the pause menu's Achievements and Darner menu entries, saved progress |
-| [FAQ](docs/faq.md) | Common questions |
-| [Switches](docs/environment-variables.md) | Every `darner.exe` command and `DARNER_*` switch |
+- **All-Tier AMD Radeon Support (6 GB – 24 GB VRAM, RDNA 2 / 3 / 4):**
+  - Removes stale non-NVIDIA hardware caps in `rig.rs` and adds `Gpu::radeon_arch()` classification (`RDNA 2`, `RDNA 3`, `RDNA 4`) to auto-tune Series S/X profile, FSR 3 / native FSR 4 / XeSS 2.0.2 SR, and texture heap sizes.
+  - **4-Tier VRAM Governor & Anti-Thrash RRB** (`limit.rs`, `files_card.rs`): auto `8 / 16 / 32 MiB` texture heap granularity, 4-tier `left_for_aim` cushion, `4s` `TURN_COOLDOWN` + hysteresis return thresholds + `short`-mode `50%` compaction cap.
+  - **Long-Session Stale RT Evacuation & 16 GB RAM Protection** (`stale.rs`, `textures.rs`, `host_cache.rs`): caps exponential backoff (`<= 8x` ordinary, `<= 2x` confirmed-dead `least` RTs), allows dead-RT evacuation under critical VRAM pressure, and adds a `3 GiB` auto `host_cache` reserve on `<= 18 GiB` RAM systems.
+- **AMD Shader IR & Single-Queue Enhanced Barrier Stack:**
+  - Integrates Darner PRs `#1346` (light probes `39f0e9aeb156a61c` 13.5k-block unroll → 77-instruction loop, `2.5–3.2 ms -> <0.1 ms`), `#1350` (RT-off indirect light culling), and `#1354` (compute loop exit rewrite).
+  - Stays on AMD `one_queue = true` + `DIRECT_QUEUE_COMMON` (`PR #1340`) and eliminates redundant `GLOBAL_BARRIER` flushes after `TEXTURE_BARRIER(Written -> Home)` (`layouts.rs`, verified ~2× faster in `barriers_cost` microbenchmarks).
+- **CPU Recording Hot-Path & Diagnostics:**
+  - `Relaxed` fast-path atomic checks, zero-`AddRef`/`Release` `Recorder::list_ref()`, settled `bind_targets()` skip, and raw VB/IB binding cache (`recorder.rs`).
+  - Startup `AMD\DxcCache` / `AMD\DxCache` health check (`driver.rs`) and F9/F3 `Limit` bottleneck readout (`Shader compile`, `VRAM pressure`, `RAM low`, `GPU bound`, `CPU / record bound`, `Balanced`).
+- **Visual Fidelity & Upscalers:**
+  - **3-Stage SDR Window Highlight & Bloom Ceiling** (`7c649c422f6208e4.pixel.hlsl`): stabilizes indoor-to-outdoor window highlights and bloom veil at any room depth while keeping SDR interiors (`L <= 1.0`) and HDR10 output bit-exact.
+  - **Highlight-Safe Natural Color Filter** (`screen.hlsl`), **Phone Exposure Easing** (`exposure.rs`), and optional **Intel XeSS 2.0.2 Super Resolution** (`xess_sr.rs`).
 
-## Folders
+---
 
-- Saves and settings: `%LOCALAPPDATA%\darner\data` (the same place as earlier Darner builds, so saves carry over).
-- Caches: `%LOCALAPPDATA%\darner\cache-next`. This is not `cache`, because earlier Darner builds keep other formats there.
+## AMD Radeon Support Matrix
+
+| Tier | DXGI Local Budget | Example GPUs | Auto Texture Heap | Aim Reserve (`left_for_aim`) | Return Comfort | Recommended Defaults (`rig.rs`) |
+|---|---|---|---|---|---|---|
+| **T0** | `<= 6,000 MiB` | RX 6500 XT, RX 7600 6G mobile | `8 MiB` | `max(1/8, 640 MiB)` | `64 MiB` | Series S · 1080p FSR3 Balanced · RT Off |
+| **T1** | `<= 8,500 MiB` | **RX 6650 XT 8G**, RX 6600 XT, RX 7600 8G | `16 MiB` | `max(1/8, 896 MiB)` | `160 MiB` | Series S · 1080p FSR3/XeSS UQ · RT Off (or HW on 16GB+ RAM) |
+| **T2** | `<= 12,500 MiB` | RX 6700 XT / 6750 XT / 7700 XT 12G | `16 MiB` (<=10G) / `32 MiB` (>10G) | `max(1/10, 896 MiB)` | `256 MiB` | Series X · 1440p FSR3/XeSS Quality · RT Hardware |
+| **T3–T4** | `> 12,500 MiB` | RX 6800/6950 XT 16G, RX 7800/7900 XT/XTX 16–24G, **RX 9070 / 9070 XT (RDNA 4)** | `32 MiB` | Upstream curve | `512 MiB` | Series X · 1440p/4K · RDNA 4 FSR 4 Native/Quality · RT Hardware |
+
+---
+
+## Verified Benchmarks
+
+Test rig: **AMD Radeon RX 6650 XT 8 GB** (RDNA 2, ReBAR ON) + **Intel Core i5-12400F** (6C/12T) + **16 GB DDR4** + **Windows 11 26300**, `1920x1080`, `FSR 4.1.2 Ultra Quality`, `Ray Tracing = Hardware`, `Frame Generation = Off`.
+
+| Build | Run Scope | Land FPS (Med) | Land GPU Busy (Med) | CPU Recording (P50 / P90 / P99) | File Heaps `beside` | Panics / Dropped |
+|---|---|---:|---:|---:|---:|---:|
+| **V3.6** (`738fa445` + patches) | Baseline | `30.3 fps` | `31.6 ms` | — | `50` `<half` heaps | `0 / 0` |
+| **V3.7** (PRs + 4-Tier VRAM) | Short land | `31.09 fps` | `28.85 ms` | `21.60 / 25.70 / 30.70 ms` | `88 MiB` (`11` `<half`) | `0 / 0` |
+| **V3.8.1** | 21 min | `27.90 fps` | `33.95 ms` | `20.30 / 26.05 / 32.35 ms` | `1,088 MiB` | `0 / 0` |
+| **V4.0** (Barriers + CPU + Stale RT) | 33 min | `29.73 fps` | `32.40 ms` | `17.80 / 22.00 / 26.20 ms` | **`0 MiB`** | `0 / 0` |
+| **V4.0.1** (3-Stage SDR Window) | **85.8 min** (`202,800` frames) | **`31.10 fps`** (**+11.5%**) | **`30.90 ms`** (**-9.0%**) | **`16.20 / 21.00 / 26.50 ms`** (**-25%**) | **`0 MiB`** | **`0 / 0`** |
+
+*(Ocean segments `> 39 fps` excluded from Land metrics. `v1.0.0` adds the 60+ min `stale::go_beside` backoff cap and `16 GB RAM` `host_cache` shedding fix on top of V4.0.1.)*
+
+### Known Engine Notes
+- **16 GB RAM Systems:** Configure a **24–32 GB SSD page file**; dense areas can push Windows commit high.
+- **RTGI Red Diffuse Bounce:** With hardware RTGI and no Ray Reconstruction, saturated red props (crates, vehicles) can cast a visible red indirect bounce onto adjacent shaded concrete; this is native title RTGI behavior.
+- **Storefront Glass Reflection Toggle:** At specific camera/portal angles, exterior storefront glass can switch between interior transmission and sky-probe reflection due to native title RT portal culling.
+
+---
+
+## Quick Start (Release Package)
+
+1. Install [Visual C++ 2015–2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+2. Extract `MagicNative-AMD-v1.0.0-win64.zip` into a clean folder on an SSD (e.g. `D:\MagicNative-AMD\`).
+3. Edit `launch-magic-amd.bat` to point `GAME_DIR` at your lawfully obtained Xbox Series `v1.0.2.1` (`b99f876b`) folder.
+4. Run `MagicNative-AMD.exe get-fsr` (or `get-xess`) if AMD FidelityFX / XeSS DLLs are not already present, then run `launch-magic-amd.bat`.
+
+---
 
 ## Building from Source
 
-Requirements: Windows 10/11 x64, Rust through rustup (it takes the version `rust-toolchain.toml` names), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
-
-`darner.exe` carries the game's Windows program, which has a workspace of its own in `native/`. So that is built first, and `DARNER_NATIVE_DIR` says where it is:
+Requirements: Windows 10/11 x64, Rust toolchain (`rust-toolchain.toml`), VS 2022 C++ Build Tools, Windows 10/11 SDK (`dxc.exe`), and `Microsoft.Direct3D.D3D12` Agility SDK (`D3D12Core.dll`).
 
 ```powershell
+# 1. Build native renderer & runtime
 cd native
 cargo build --release --locked -p darner-native --target x86_64-pc-windows-msvc
 cd ..
-$env:DARNER_NATIVE_DIR = "$PWD\native\target\x86_64-pc-windows-msvc\release"
-cargo build --release --locked -p darner
-# Then run target\release\darner.exe where it is, or copy it beside the release darner.exe you play with
+
+# 2. Build & package MagicNative-AMD.exe (clean commit, no -dirty)
+.\scripts\package-release.ps1 -Version "MagicNative-AMD-v1.0.0" -D3D12Dir "C:\path\to\D3D12"
 ```
 
-Without `DARNER_NATIVE_DIR` the build goes through as well, but that `darner.exe` cannot start the game: it says that it "was made without the game's Windows program". The variable counts for the one PowerShell window. The tests (`cargo test --workspace`, here and in `native/`) are for changes to the code; a build does not need them.
+Optional PGO build (after a clean build): see [scripts/build-pgo-amd.ps1](scripts/build-pgo-amd.ps1).
 
-### Running a source build in place
+---
 
-The steps above make `target\release\darner.exe`. Folders `D3D12\`, `dlss\` and `fsr\` of your own count beside `darner.exe`, not in `%LOCALAPPDATA%\darner`; what `darner get-dlss` and `darner get-fsr` fetch goes there (`nvidia-sdk\`, `amd-fidelityfx\`) and is found there. The other runtime files are redistributable SDK files that are not in this repository. Releases are a single `darner.exe` (there is no package with a `bin\` folder): the release exe carries the D3D12 runtime and writes it to `D3D12\` beside itself on its first start, and offers NVIDIA's and AMD's files (`darner get-dlss`, `darner get-fsr`) when they are missing. The easiest way to give a source build all of them is to run a release `darner.exe` once in a folder, then put the source build's `darner.exe` in that folder. To run `target\release\darner.exe` where it was built, give it each piece:
+## 中文简介
 
-| Runtime piece | Where `darner.exe` looks | For `target\release\darner.exe` |
-|---|---|---|
-| Agility SDK (D3D12 runtime) | `D3D12\D3D12Core.dll` beside `darner.exe` | Copy the `D3D12\` folder a release `darner.exe` wrote beside itself to `target\release\D3D12\`, or take `D3D12Core.dll` and `d3d12SDKLayers.dll` from `build\native\bin\x64\` of the NuGet package [`Microsoft.Direct3D.D3D12` 1.620.2](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2) (the version `apps/darner/src/agility.rs` asks for). Without it, darner runs on Windows' own D3D12 runtime, logs `D3D12 runtime: asking Windows for SDK version ... (no D3D12\D3D12Core.dll beside darner.exe)`, byte-offset buffer views are off, and DLSS 5 is refused (F1 says the D3D12 folder is missing). |
-| DLSS | `DARNER_DLSS_PATH`, else `dlss\` beside `darner.exe` | Run `darner get-dlss` (it fetches NVIDIA's files), or copy a `dlss\` folder you already have to `target\release\dlss\`, or set `DARNER_DLSS_PATH` to it. For `DARNER_RR=1` (Ray Reconstruction), keep `nvngx_dlssd.dll` in the same folder (`darner get-dlss` fetches it); note that `DARNER_RR=1` disables the title's reflection denoisers at startup, so any frame that falls back to DLSS Super Resolution has undenoised reflections. |
-| FSR | `DARNER_FSR_PATH`, else `fsr\` beside `darner.exe` | Run `darner get-fsr` (it fetches AMD's files), or copy an `fsr\` folder you already have to `target\release\fsr\`, or set `DARNER_FSR_PATH` to it. With neither, FSR is unavailable. |
-| SDL3 (pads, optional) | `DARNER_SDL_PATH`'s folder, else `SDL3.dll` beside `darner.exe` | Not in the release exe. If you want it (Switch Pro, 8BitDo and generic pads), take `SDL3.dll` from an official SDL 3.4.x or newer Windows x64 release, as in [controls-and-input.md §3](docs/controls-and-input.md#3-other-controllers-via-sdl3-switch-pro-8bitdo-generic-bluetoothusb-pads). Put it in `target\release\`, or set `DARNER_SDL_PATH` to its folder. A DualSense read through SDL gets no adaptive triggers or light bar effects. Without it, darner's own backend reads XInput pads and DualSense / DualShock 4 pads over HID. By default it reads the PlayStation pads only while no XInput pad is connected. `DARNER_DUALSENSE=1` reads both kinds, and `DARNER_DUALSENSE=0` reads no PlayStation pad. |
+**MagicNative-AMD v1.0.0** 是基于 `TrustNo1/Darner`（`v2026.12.28.01`，GPL-3.0-or-later）深度定制的 **AMD Radeon Windows Native 专属分支**，面向 **RDNA 2 / RDNA 3 / RDNA 4（6 GB – 24 GB 全显存档位）**：
+- **核心优化**：合入上游 `#1346` / `#1350` / `#1354` AMD 着色器与光追裁剪 PR；基于本机硬件实测的 Enhanced Barrier 去冗余全局屏障；CPU 录制热路径减负（录制 P50 降低 25%）；四档显存治理 + 抗抖动 RRB + 长玩 60 分钟防钉子户回收 + 16 GB 内存自适应回收；室内深处三段式 SDR 高光与泛光稳压；PengVIn 自然光滤镜（高光保护版）与手机曝光平滑；XeSS 2.0.2 SR 支持；F9 瓶颈一眼定位。
+- **使用说明**：仓库不含任何游戏文件；解压发行包后修改 `launch-magic-amd.bat` 中的 `GAME_DIR` 即可启动。
 
-`darner.exe` links the Visual C++ runtime dynamically (it imports `MSVCP140.dll` and `VCRUNTIME140.dll`). Copied to a PC without the [Visual C++ 2015-2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), it will not start, so install that there first.
+---
 
-With no DLSS or FSR folder, nothing answers the title's upscaler and its own path runs; on NVIDIA with `series-s` that path can leave the 3D scene black (#81). Give darner the `dlss\` folder (or `DARNER_UPSCALER=dlss` with `DARNER_DLSS_PATH`) before reporting a black picture from a source build.
+## License and Credits
 
-A launch from the repository root, in PowerShell:
+Licensed under **GNU General Public License v3.0 or later** ([LICENSE](LICENSE)).
 
-```powershell
-$env:DARNER_DLSS_PATH = 'C:\path\to\dlss'      # folder with nvngx_dlss.dll
-$env:DARNER_UPSCALER  = 'dlss'
-& .\target\release\darner.exe run "C:\path\to\game_scarlett_master.exe" --execute --console series-s
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for PR rules.
-
-## Licence and credits
-
-Darner is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). Its sources and upstream projects are credited in [NOTICE.md](NOTICE.md), and everyone who has helped in [CREDITS.md](CREDITS.md).
+This project stands on the shoulders of the upstream community — see [NOTICE.md](NOTICE.md) and [CREDITS.md](CREDITS.md) for full attributions, including **TrustNo1/Darner**, **PengVIn**, **Hustler** (CoinTosser), **LarpCity**, **TrueKeys** (FiveNine), and **worldsmith by worldsmithh** (GPL-3.0 section 7(b) attribution preserved in [NOTICE.md](NOTICE.md)).

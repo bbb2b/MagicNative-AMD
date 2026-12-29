@@ -21,6 +21,7 @@ use super::rr;
 use super::sharpen;
 use super::stretch;
 use super::upscaler::{self, Who};
+use super::xess_sr;
 
 pub(super) type Params = c_void;
 type Init = unsafe extern "C" fn(*const u8, i32, *const u8, *const u16, *mut c_void, u32, *const Info) -> u32;
@@ -286,6 +287,8 @@ struct Asked {
     before: Option<rr::View>,
     /// AMD's, if that is who does it ([`super::fsr`]).
     fsr: Option<fsr::Context>,
+    /// Intel's XeSS Super Resolution ([`super::xess_sr`]).
+    xess: Option<xess_sr::Context>,
     refused: Option<([u32; 2], [u32; 2], u32)>,
     /// Which made the picture before this one (that with the rays: `true`); none: there is nothing before the next.
     last: Option<bool>,
@@ -296,6 +299,8 @@ static CONTEXTS: Mutex<Option<HashMap<usize, Asked>>> = Mutex::new(None);
 static LEFT: Mutex<Vec<(Instant, usize, usize)>> = Mutex::new(Vec::new());
 /// The same of AMD's contexts.
 static LEFT_FSR: Mutex<Vec<(Instant, fsr::Context)>> = Mutex::new(Vec::new());
+/// The same of Intel's XeSS SR contexts.
+static LEFT_XESS: Mutex<Vec<(Instant, xess_sr::Context)>> = Mutex::new(Vec::new());
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 static MADE: AtomicU64 = AtomicU64::new(0);
 
@@ -365,6 +370,13 @@ extern "system" fn create(context: *mut usize, desc: *const u8, _memory: usize) 
                 Ok(context) => asked.fsr = Some(context),
                 Err(why) => tracing::warn!("FSR: not made: {why}{}", if there() { "; DLSS does it" } else { "" }),
             }
+        } else if upscaler::who() == Who::Xess {
+            held(&LEFT_XESS).retain(|(since, _)| since.elapsed() < GONE);
+            let device = super::card::get().map(|card| card.device.clone());
+            match device.ok_or("there is no card".to_owned()).and_then(|device| xess_sr::Context::new(&device, desc)) {
+                Ok(context) => asked.xess = Some(context),
+                Err(why) => tracing::warn!("XeSS: not made: {why}{}", if there() { "; DLSS does it" } else { "" }),
+            }
         }
         tracing::info!("upscaler: the engine begins with it: at most {:?}, to {:?}, marks {:#x}", asked.most, [field::<u32>(desc, 0x1C), field::<u32>(desc, 0x20)], asked.flags);
         let name = NEXT.fetch_add(1, Relaxed);
@@ -385,6 +397,7 @@ extern "system" fn destroy(context: *mut usize, _memory: usize) -> u32 {
             leave(asked.feature);
             leave(asked.rays);
             held(&LEFT_FSR).extend(asked.fsr.map(|context| (Instant::now(), context)));
+            held(&LEFT_XESS).extend(asked.xess.map(|context| (Instant::now(), context)));
         }
         None => return WRONG,
     }
@@ -602,7 +615,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     let mut all = held(&CONTEXTS);
     let asked = all.as_mut().and_then(|all| all.get_mut(&name)).ok_or("the engine did not begin with it")?;
     // (Nought where the engine has no such mask. Ray Reconstruction takes the first, for raw reflections.)
-    let masks = if asked.fsr.is_some() || (rr::on() && rr::raw()) { [0xD8, 0x108].map(|offset| renderer.textures.get(at(offset))) } else { [None, None] };
+    let masks = if asked.fsr.is_some() || asked.xess.is_some() || (rr::on() && rr::raw()) { [0xD8, 0x108].map(|offset| renderer.textures.get(at(offset))) } else { [None, None] };
     let auto_exposure = asked.flags & AUTO_EXPOSURE != 0 || exposure.is_none();
     let fits = |f: &Feature, model: u32| f.model == model && f.output == output && render[0] <= f.render[0] && render[1] <= f.render[1] && (f.auto_exposure || !auto_exposure);
     if !asked.feature.as_ref().is_some_and(|f| fits(f, MODEL.load(Relaxed))) {
@@ -618,7 +631,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     }
     let jitter = [number(0x168), number(0x16C)];
     let (hdr, vectors_at_output) = (asked.flags & HDR != 0, asked.flags & VECTORS_AT_OUTPUT != 0);
-    let found = if rr::on() && asked.fsr.is_none() {
+    let found = if rr::on() && asked.fsr.is_none() && asked.xess.is_none() {
         rr::find(&renderer, &rr::Wanted { render, jitter, depth: &depth, vectors: &vectors, hdr, vectors_at_output })
     } else {
         None
@@ -650,6 +663,34 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             // SAFETY: the engine's description; an open list of ours, which keeps the textures.
             done = unsafe { context.record(list, desc, [a, b, c, d, e, f, Some(&out.resource)], sharpen::strength()) };
             read.iter().for_each(|t| turn(list, &t.resource, Is::Read, Is::Home));
+            turn(list, &out.resource, Is::Written, Is::Home);
+            if done.is_ok() {
+                inputs = super::generate::copied(list, &depth, &vectors, said);
+            }
+            neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
+            return;
+        }
+        if let Some(context) = &mut asked.xess {
+            let between = sharpen::between(&renderer.device, &out, output);
+            if let Some(between) = &between {
+                turn(list, between, Is::Home, Is::Written);
+            }
+            let textures = [Some(&color), Some(&depth), Some(&vectors), exposure.as_ref(), masks[0].as_ref(), None];
+            let mut read: Vec<_> = textures.into_iter().flatten().collect();
+            read.sort_by_key(|t| t.id);
+            read.dedup_by_key(|t| t.id);
+            read.iter().for_each(|t| turn(list, &t.resource, Is::Home, Is::Read));
+            let [a, b, c, d, e, f] = textures.map(|t| t.map(|t| &t.resource));
+            let target = between.as_ref().unwrap_or(&out.resource);
+            clock::part("XeSS");
+            // SAFETY: the engine's description; an open list of ours, which keeps the textures.
+            done = unsafe { context.record(list, desc, [a, b, c, d, e, f, Some(target)]) };
+            read.iter().for_each(|t| turn(list, &t.resource, Is::Read, Is::Home));
+            match &between {
+                Some(between) if done.is_ok() => sharpen::record(&renderer.device, list, between, &out, output, hdr),
+                Some(between) => turn(list, between, Is::Written, Is::Home),
+                None => {}
+            }
             turn(list, &out.resource, Is::Written, Is::Home);
             if done.is_ok() {
                 inputs = super::generate::copied(list, &depth, &vectors, said);

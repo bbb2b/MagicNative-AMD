@@ -96,8 +96,13 @@ impl Inbox {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).extend(said);
         self.1.store(true, Release);
     }
+    #[inline(always)]
+    fn has_any(&self) -> bool {
+        self.1.load(Relaxed)
+    }
+    #[inline(always)]
     fn take(&self, said: &mut Vec<Said>) {
-        if self.1.swap(false, Acquire) {
+        if self.1.load(Relaxed) && self.1.swap(false, Acquire) {
             said.append(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()));
         }
     }
@@ -607,6 +612,7 @@ struct Fixed {
     bounds: Option<[u32; 2]>,
     topology: Option<i32>,
     index: Option<(u64, u32, bool)>,
+    ib_raw: Option<(bool, u64, u32, u32)>,
 }
 
 /// See the module.
@@ -637,10 +643,13 @@ pub(crate) struct Recorder {
     stamps: u64,
     fixed: Fixed,
     vertices: Vec<D3D12_VERTEX_BUFFER_VIEW>,
+    vb_raw: [(u64, u64, u32, u32); 16],
+    vb_len: u8,
     state: usize,
     targets: Targets,
     /// The targets bound in the list are the context's (views and depth's sampled byte).
     targets_of: Option<([usize; 9], u32)>,
+    vrs_coarse: bool,
     bound: Vec<Bound>,
     /// The engine's pipeline record of the last draw, and the program of the API object in use.
     object: usize,
@@ -722,8 +731,11 @@ impl Recorder {
             stamps: 0,
             fixed: Fixed::default(),
             vertices: Vec::new(),
+            vb_raw: [(0, 0, 0, 0); 16],
+            vb_len: 0,
             state: 0,
             targets_of: None,
+            vrs_coarse: false,
             bound: Vec::new(),
             object: 0,
             program: None,
@@ -805,6 +817,14 @@ impl Recorder {
         self.open.as_ref().expect("a list is open").list.clone()
     }
 
+    /// Borrowed command list without COM `AddRef`/`Release` on hot draw/dispatch paths.
+    #[inline(always)]
+    fn list_ref<'a>(&self) -> &'a ID3D12GraphicsCommandList7 {
+        let open = self.open.as_ref().expect("a list is open");
+        // SAFETY: `self.open` stays `Some` until `end()`; callers never close/reopen `self.open` while using this reference.
+        unsafe { &*(&raw const open.list) }
+    }
+
     /// Opens a list of ours: the next thing the engine's list has its queue do ([`super::submit::Order`]). `false`: there is none to be had.
     ///
     /// # Safety
@@ -857,8 +877,10 @@ impl Recorder {
         self.sets = Default::default();
         self.fixed = Fixed::default();
         self.vertices.clear();
+        self.vb_len = 0;
         self.state = 0;
         self.targets_of = None;
+        self.vrs_coarse = false;
         self.beside.clear();
         // What is left of a piece or a block goes with its frame: some frames on it is another recorder's. (Each of the engine's: a copy shows what a
         // view was then.)
@@ -1017,7 +1039,12 @@ impl Recorder {
     ///
     /// # Safety
     /// See [`Self::begin`].
+    #[inline]
     pub(crate) unsafe fn barriers(&mut self) {
+        // SAFETY: the caller's; fast path avoids mutex/waiting scan when nothing is queued.
+        if !self.inbox.has_any() && unsafe { get::<u32>(self.block + block::GROUP_COUNT) } == 0 {
+            return;
+        }
         // (What was written down came before any barrier that waits now.)
         let mut said = std::mem::take(&mut self.said);
         self.inbox.take(&mut said);
@@ -1037,14 +1064,16 @@ impl Recorder {
     pub(crate) fn texture_barrier(&mut self, layouts: [u32; 2], object: usize, sub: [u32; 6]) {
         const WRITTEN: u32 = 3;
         let [before, after] = layouts;
-        // What a copy or shaders wrote, without a change of our layout to wait for it.
-        if matches!(before, WRITTEN | 8 | 10) {
-            self.tracker.memory();
-        }
-        if let Some(tex) = self.r.texture(object, after == WRITTEN) {
+        let covered = if let Some(tex) = self.r.texture(object, after == WRITTEN) {
             // (Targets become ones when they are bound.)
             let target = matches!(after, 2 | 4);
-            self.tracker.state(&tex, Range::of_barrier(sub, &tex), after == WRITTEN, self.open.is_some() && !target);
+            self.tracker.state(&tex, Range::of_barrier(sub, &tex), after == WRITTEN, self.open.is_some() && !target)
+        } else {
+            false
+        };
+        // What a copy or shaders wrote, without a texture barrier from Written -> Home to wait for it.
+        if matches!(before, 8 | 10) || (before == WRITTEN && !covered) {
+            self.tracker.memory();
         }
     }
 
@@ -1076,13 +1105,13 @@ impl Recorder {
             self.put(at::WORKED, 1u8);
             self.barriers();
             let r = self.shared();
-            let list = self.list();
+            let list = self.list_ref();
             let Some(made) = self.graphics_program(bits) else {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(Pipe::Graphics, "LEFT OUT (no pipeline)", None, None, None);
                 return;
             };
-            if let Err(why) = self.bind_targets(&list) {
+            if let Err(why) = self.bind_targets(list) {
                 r.why(&why);
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(Pipe::Graphics, "LEFT OUT (targets)", None, None, None);
@@ -1092,26 +1121,26 @@ impl Recorder {
             if (self.skin.is_some() || rr::makes()) && self.skin_turns() {
                 // (Ours went between: this draw begins a list of its own, which knows nothing yet.)
                 let again = if self.begin() { self.graphics_program(bits) } else { None };
-                let bound = again.is_some() && self.bind_targets(&self.list()).is_ok();
+                let bound = again.is_some() && self.bind_targets(self.list_ref()).is_ok();
                 let Some(again) = again.filter(|_| bound) else {
                     r.counts.left_out.fetch_add(1, Relaxed);
                     return;
                 };
                 (made, quad) = again;
             }
-            let list = self.list();
+            let list = self.list_ref();
             self.mark_draw();
             let role = self.role();
-            let mut fixed = self.fixed_state(&list, made, work);
-            if role == Some(Role::MirrorSky) && fixed.is_some() && self.light_mirror(&list) {
-                fixed = self.bind_targets(&list).ok().and_then(|()| self.fixed_state(&list, made, work));
+            let mut fixed = self.fixed_state(list, made, work);
+            if role == Some(Role::MirrorSky) && fixed.is_some() && self.light_mirror(list) {
+                fixed = self.bind_targets(list).ok().and_then(|()| self.fixed_state(list, made, work));
             }
             let Some(work) = fixed else {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(Pipe::Graphics, "LEFT OUT (state)", None, None, None);
                 return;
             };
-            if !self.arguments(&list, Pipe::Graphics, made, quad) {
+            if !self.arguments(list, Pipe::Graphics, made, quad) {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(Pipe::Graphics, "LEFT OUT (arguments)", None, None, None);
                 return;
@@ -1119,23 +1148,23 @@ impl Recorder {
             if waits_for_windows(self.hashes()[2], work) {
                 self.tracker.memory();
             }
-            self.tracker.emit(&list);
+            self.tracker.emit(list);
             if matches!(work, Work::Groups { .. } | Work::Indirect { kind: 3, .. }) {
                 let hashes = self.hashes();
-                super::drain::before(&list, &mut self.meshes, hashes);
+                super::drain::before(list, &mut self.meshes, hashes);
             }
-            let counted = if listing::on() { listing::count(&list) } else { None };
+            let counted = if listing::on() { listing::count(list) } else { None };
             let mut drawn = true;
             let began = slow::begins();
             match work {
                 Work::Vertices { count, instances, first } => list.DrawInstanced(count, instances, first, 0),
                 Work::Indices { count, instances, first, base } => list.DrawIndexedInstanced(count, instances, first, base, 0),
                 Work::Groups { count } => list.DispatchMesh(count, 1, 1),
-                Work::Indirect { kind, address } => drawn = self.indirect(&list, kind, address),
+                Work::Indirect { kind, address } => drawn = self.indirect(list, kind, address),
             }
             slow::is_over(began, || format!("to draw with {} ({work:?})", made.past()));
             if let Some(n) = counted {
-                listing::counted(&list, n);
+                listing::counted(list, n);
             }
             if !drawn {
                 return;
@@ -1261,20 +1290,20 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (no pipeline)", None, None, None);
                 return;
             };
-            let list = self.list();
+            let list = self.list_ref();
             if clock::running().is_some() || crash::on() {
                 let names = self.program.as_ref().map(|(_, p)| p.names()).unwrap_or_default();
                 self.mark(object as u64, || names.clone());
             }
-            if !self.arguments(&list, pipe, made, 0) {
+            if !self.arguments(list, pipe, made, 0) {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(pipe, "LEFT OUT (arguments)", None, None, None);
                 return;
             }
-            self.tracker.emit(&list);
+            self.tracker.emit(list);
             let role = self.role();
             if role == Some(Role::Misses) && self.misses_nothing(pipe) {
-                self.reflect_nothing(&list, pipe);
+                self.reflect_nothing(list, pipe);
                 self.worked = true;
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(pipe, "LEFT OUT (no rays)", None, None, None);
@@ -1284,7 +1313,7 @@ impl Recorder {
                 let frame = r.space.frames();
                 match indirect.map(|a| r.space.place(r.space.title_address(a))) {
                     None => asked_groups::told(frame, program, groups),
-                    Some(Some((from, at))) => asked_groups::asks(&list, frame, program, from, at),
+                    Some(Some((from, at))) => asked_groups::asks(list, frame, program, from, at),
                     Some(None) => {}
                 }
             }
@@ -1292,7 +1321,7 @@ impl Recorder {
             match indirect {
                 None => list.Dispatch(groups[0], groups[1], groups[2]),
                 Some(address) => {
-                    if !self.indirect(&list, 2, address) {
+                    if !self.indirect(list, 2, address) {
                         return;
                     }
                 }
@@ -1315,7 +1344,7 @@ impl Recorder {
                 self.tell_of_rays(pipe);
             }
             if let Some(role) = role {
-                self.follow(&list, pipe, &made.plan, role);
+                self.follow(list, pipe, &made.plan, role);
             }
             if rr::makes() {
                 self.even_out(pipe);
@@ -1623,17 +1652,24 @@ impl Recorder {
             colours += 1;
         }
         views[8] = ctx!(self, at::DEPTH);
+        if self.targets_of == Some((views, colours)) && self.tracker.is_settled() {
+            return Ok(());
+        }
         if self.targets_of != Some((views, colours)) {
             self.targets_of = None;
             self.targets.room();
             self.bound.clear();
             let mut handles = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); 8];
             let mut formats = [0; 8];
+            let mut first_samples = 1;
             for (i, h) in handles.iter_mut().enumerate().take(colours as usize) {
                 // SAFETY: a target view the engine has bound.
                 let (tex, t) = unsafe { self.targets.get(&r.textures, views[i], false) }?;
                 *h = t.at;
                 formats[i] = t.format();
+                if i == 0 {
+                    first_samples = tex.title.samples;
+                }
                 if colours == 1 {
                     super::laid::drawn_into(&tex.title);
                 }
@@ -1651,6 +1687,15 @@ impl Recorder {
             // SAFETY: descriptors of our own heaps, read during the call.
             unsafe {
                 list.OMSetRenderTargets(colours, (colours != 0).then_some(handles.as_ptr()), false, depth.as_ref().map(std::ptr::from_ref));
+            }
+            if effects_vrs_enabled() {
+                let want = selective_vrs_coarse(colours, formats[0], depth.is_some(), first_samples);
+                if want != self.vrs_coarse {
+                    let rate = if want { D3D12_SHADING_RATE_2X2 } else { D3D12_SHADING_RATE_1X1 };
+                    // SAFETY: Tier 1+ pipeline VRS verified via `card::vrs_tier()`; `None` combiner ops keep default.
+                    unsafe { list.RSSetShadingRate(rate, None) };
+                    self.vrs_coarse = want;
+                }
             }
             self.targets_of = Some((views, colours));
             if rr::makes() {
@@ -1726,9 +1771,19 @@ impl Recorder {
         // SAFETY: the caller's: an index buffer object of the engine's, or none.
         unsafe {
             let set = if object == 0 {
+                let raw = (false, 0, 0, 0);
+                if self.fixed.ib_raw == Some(raw) {
+                    return;
+                }
+                self.fixed.ib_raw = Some(raw);
                 (0, 0, false)
             } else {
                 let (address, count, stride) = (get::<u64>(object + 0x38), get::<u32>(object + 8), u32::from(get::<u16>(object + 0xc)) & 0xfff);
+                let raw = (true, address, count, stride);
+                if self.fixed.ib_raw == Some(raw) {
+                    return;
+                }
+                self.fixed.ib_raw = Some(raw);
                 let address = self.r.space.title_address(address);
                 self.reach("indices", address, u64::from(count) * u64::from(stride));
                 (self.r.space.va(address), count * stride, stride == 4)
@@ -1747,7 +1802,7 @@ impl Recorder {
 
     unsafe fn vertex_buffers(&mut self, list: &ID3D12GraphicsCommandList7) {
         let count = ctx!(self, at::VERTEX_COUNT, u32).min(16) as usize;
-        let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 16];
+        let mut raw = [(0u64, 0u64, 0u32, 0u32); 16];
         let mut n = 0;
         for i in 0..count {
             let object: usize = ctx!(self, at::VERTEX + 8 * i);
@@ -1761,14 +1816,24 @@ impl Recorder {
             let (address, elements, stride) =
                 unsafe { (get::<u64>(object + 0x38), get::<u32>(object + 8), u32::from(get::<u16>(object + 0xc)) & 0xfff) };
             let bytes = u64::from(stride) * u64::from(elements);
+            raw[n] = (address, offset, bytes.saturating_sub(offset) as u32, step);
+            n += 1;
+        }
+        if n == self.vb_len as usize && self.vb_raw[..n] == raw[..n] {
+            return;
+        }
+        self.vb_raw[..n].copy_from_slice(&raw[..n]);
+        self.vb_len = n as u8;
+        let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 16];
+        for (i, &(address, offset, size_bytes, step)) in raw[..n].iter().enumerate() {
             let address = self.r.space.title_address(address) + offset;
-            self.reach("vertices", address, bytes.saturating_sub(offset).max(1));
-            views[n] = D3D12_VERTEX_BUFFER_VIEW {
+            let len = u64::from(size_bytes).max(1);
+            self.reach("vertices", address, len);
+            views[i] = D3D12_VERTEX_BUFFER_VIEW {
                 BufferLocation: self.r.space.va(address),
-                SizeInBytes: bytes.saturating_sub(offset) as u32,
+                SizeInBytes: size_bytes,
                 StrideInBytes: step,
             };
-            n += 1;
         }
         if self.vertices != views[..n] {
             self.vertices.clear();
@@ -2513,6 +2578,25 @@ impl Recorder {
             (first, shifts)
         }
     }
+}
+
+/// Selective 2x2 VRS for forward 2-RT effects/transparency passes (`R16G16B16A16_FLOAT` + depth, non-MSAA).
+/// Single-RT passes (e.g. `VS_TiledLighting` deferred lighting), G-buffer (>=3 RTs), depth-only, deferred resolves (no depth), and UI stay at 1x1.
+fn selective_vrs_coarse(colours: u32, first_format: u32, has_depth: bool, samples: u32) -> bool {
+    has_depth && colours == 2 && first_format == 10 && samples <= 1
+}
+
+fn effects_vrs_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let tier_ok = super::card::vrs_tier() >= D3D12_VARIABLE_SHADING_RATE_TIER_1.0;
+        let on = match std::env::var("DARNER_EFFECTS_VRS").ok().as_deref().map(str::trim) {
+            Some(v) if matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes") => tier_ok,
+            _ => false,
+        };
+        tracing::info!("PC renderer: selective effects VRS (2x2 on 2-RT R16G16B16A16F + depth): {}", if on { "on" } else { "off" });
+        on
+    })
 }
 
 /// Counts why and gives nothing.

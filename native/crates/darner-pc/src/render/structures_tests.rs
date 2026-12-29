@@ -300,3 +300,20 @@ fn an_instance_of_a_structure_of_instances_is_left_out() {
     s.d.rec.segment();
     s.d.quiet();
 }
+
+#[test]
+fn blas_refit_throttling_never_skips_tlas_new_or_compact_jobs() {
+    use crate::render::recorder::structures::skip_blas_refit;
+    let bottom = 1;
+    // Period 0/1 never skips anything.
+    assert!(!skip_blas_refit(bottom, true, 0, false, 0x1000, 0, 0));
+    assert!(!skip_blas_refit(bottom, true, 0, false, 0x1000, 1, 1));
+    // TLAS (TOP), initial builds (!again), compaction (size_to != 0), and file unpacks are never skipped.
+    assert!(!skip_blas_refit(TOP, true, 0, false, 0x1000, 1, 3));
+    assert!(!skip_blas_refit(bottom, false, 0, false, 0x1000, 1, 3));
+    assert!(!skip_blas_refit(bottom, true, 0x8000, false, 0x1000, 1, 3));
+    assert!(!skip_blas_refit(bottom, true, 0, true, 0x1000, 1, 3));
+    // Dynamic BLAS refit runs once every `period` frames.
+    let runs = (0..6u64).filter(|&f| !skip_blas_refit(bottom, true, 0, false, 0x3000, f, 3)).count();
+    assert_eq!(runs, 2);
+}

@@ -32,6 +32,8 @@ const WIDE: u64 = 640;
 /// lies outside, and Windows leaves it there.
 const LOOK: u32 = 30;
 const LEFT: u64 = 256 << 20;
+const SMALL_CARD_LEFT: u64 = 1024 << 20;
+const MID_CARD_LEFT: u64 = 768 << 20;
 /// So many bytes go beside the card at a time, and so many textures.
 const AT_A_TIME: u64 = 32 << 20;
 const FEW: usize = 16;
@@ -45,10 +47,34 @@ pub(super) fn frame() -> Option<u32> {
     now.is_multiple_of(EVERY).then_some(now)
 }
 
+fn full_headroom_for(room: u64, asked: Option<&str>) -> u64 {
+    if let Some(mb) = asked.and_then(|s| s.trim().parse::<u64>().ok()) {
+        return if mb == 0 { LEFT } else { mb.clamp(64, 4096) << 20 };
+    }
+    if room <= super::limit::T1_ROOM {
+        SMALL_CARD_LEFT
+    } else if room <= super::limit::T2_ROOM {
+        MID_CARD_LEFT
+    } else {
+        LEFT
+    }
+}
+
+fn full_headroom(room: u64) -> u64 {
+    static ASKED: OnceLock<Option<String>> = OnceLock::new();
+    let asked = ASKED.get_or_init(|| std::env::var("DARNER_STALE_RT_HEADROOM_MB").ok());
+    full_headroom_for(room, asked.as_deref())
+}
+
 /// The frame's number, when it is time to look whether the card is full, and it is.
 pub(super) fn full() -> Option<u32> {
     let now = NOW.load(Relaxed);
-    (now.is_multiple_of(LOOK) && super::card::memory_to_fill().is_some_and(|[used, room]| used + LEFT > room)).then_some(now)
+    (now.is_multiple_of(LOOK) && super::card::memory_to_fill().is_some_and(|[used, room]| used + full_headroom(room) > room)).then_some(now)
+}
+
+/// Whether VRAM is already within [`LEFT`] (256 MiB) of or over the DXGI budget.
+pub(super) fn critical() -> bool {
+    super::card::memory_to_fill().is_some_and(|[used, room]| used.saturating_add(LEFT) > room)
 }
 
 /// A size as the one it is counted with: the second set of pictures is rounded up to 32, 3840x2176 beside a frame of 3840x2160.
@@ -184,18 +210,26 @@ pub(super) fn count_most(these: &[&ID3D12Resource]) {
     rank(these, D3D12_RESIDENCY_PRIORITY_MAXIMUM);
 }
 
-/// One of those that may go beside the card: its bytes, when it was last written, and how often it came back from there.
+/// One of those that may go beside the card: its bytes, when it was last written, how often it came back from there, and whether
+/// `over_with` already proved it dead.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Idle {
     pub(super) bytes: u64,
     pub(super) last: u32,
     pub(super) back: u32,
+    pub(super) least: bool,
 }
 
-/// Which of these go beside the card now: those nobody wrote for [`OLD`], the largest first. One that came back stays twice as long each time.
+/// Which of these go beside the card now: confirmed dead (`least`) targets after [`OLD_PICTURE`] and other unused ones after [`OLD`],
+/// dead ones first and largest first. One that came back stays twice as long each time.
 pub(super) fn go_beside(all: &[Idle], now: u32) -> Vec<usize> {
-    let mut old: Vec<usize> = (0..all.len()).filter(|&i| now.saturating_sub(all[i].last) >= OLD << all[i].back.min(8)).collect();
-    old.sort_by_key(|&i| std::cmp::Reverse(all[i].bytes));
+    let mut old: Vec<usize> = (0..all.len())
+        .filter(|&i| {
+            let (age, shift) = if all[i].least { (OLD_PICTURE, all[i].back.min(1)) } else { (OLD, all[i].back.min(3)) };
+            now.saturating_sub(all[i].last) >= age << shift
+        })
+        .collect();
+    old.sort_by_key(|&i| (std::cmp::Reverse(all[i].least), std::cmp::Reverse(all[i].bytes)));
     let mut bytes = 0;
     old.retain(|&i| {
         let goes = bytes == 0 || bytes + all[i].bytes <= AT_A_TIME;
@@ -296,13 +330,49 @@ mod tests {
     #[test]
     fn the_largest_old_ones_go_beside_the_card_a_few_at_a_time() {
         const MIB: u64 = 1 << 20;
-        let idle = |mib: u64, ago: u32, back: u32| Idle { bytes: mib * MIB, last: NOW_IS - ago, back };
+        let idle = |mib: u64, ago: u32, back: u32| Idle { bytes: mib * MIB, last: NOW_IS - ago, back, least: false };
         let all = [idle(8, OLD, 0), idle(60, OLD - 1, 0), idle(16, 2 * OLD, 0), idle(12, OLD, 0), idle(20, OLD, 1), idle(1, 9 * OLD, 0)];
         assert_eq!(go_beside(&all, NOW_IS), [2, 3, 5], "32 MiB at a time, and what is written or came back lately stays");
         assert_eq!(go_beside(&[idle(20, 2 * OLD, 1), idle(20, 2 * OLD, 2), idle(20, 4 * OLD, 2)], NOW_IS), [0]);
         assert_eq!(go_beside(&[idle(127, OLD, 0), idle(1, OLD, 0)], NOW_IS), [0], "one goes however large it is");
         assert_eq!(go_beside(&[idle(1, OLD, 0); 40], NOW_IS).len(), 16);
         assert!(go_beside(&all[1..2], NOW_IS).is_empty());
+    }
+
+    #[test]
+    fn stale_headroom_scales_with_card_vram_tier() {
+        assert_eq!(full_headroom_for(5_800 << 20, None), SMALL_CARD_LEFT);
+        assert_eq!(full_headroom_for(7_000 << 20, None), SMALL_CARD_LEFT);
+        assert_eq!(full_headroom_for(11_500 << 20, None), MID_CARD_LEFT);
+        assert_eq!(full_headroom_for(16_000 << 20, None), LEFT);
+        assert_eq!(full_headroom_for(7_000 << 20, Some("0")), LEFT);
+        assert_eq!(full_headroom_for(7_000 << 20, Some("512")), 512 << 20);
+        assert_eq!(full_headroom_for(7_000 << 20, Some("16")), 64 << 20);
+    }
+
+    #[test]
+    fn confirmed_over_with_targets_evacuate_earlier_and_first() {
+        const MIB: u64 = 1 << 20;
+        let all = [
+            // Not `least`, only OLD_PICTURE old -> must stay.
+            Idle { bytes: 32 * MIB, last: NOW_IS - OLD_PICTURE, back: 0, least: false },
+            // Not `least`, OLD old, larger -> eligible, but lower priority than confirmed dead `least`.
+            Idle { bytes: 24 * MIB, last: NOW_IS - OLD, back: 0, least: false },
+            // Confirmed dead (`least`), OLD_PICTURE old -> eligible earlier and sorted first!
+            Idle { bytes: 16 * MIB, last: NOW_IS - OLD_PICTURE, back: 0, least: true },
+            Idle { bytes: 12 * MIB, last: NOW_IS - OLD_PICTURE, back: 0, least: true },
+        ];
+        assert_eq!(go_beside(&all, NOW_IS), [2, 3]);
+    }
+
+    #[test]
+    fn long_session_backoff_cap_prevents_permanent_vram_pinning() {
+        const MIB: u64 = 1 << 20;
+        let all = [
+            Idle { bytes: 16 * MIB, last: NOW_IS - (OLD << 3), back: 6, least: false },
+            Idle { bytes: 16 * MIB, last: NOW_IS - (OLD_PICTURE << 1), back: 5, least: true },
+        ];
+        assert_eq!(go_beside(&all, NOW_IS), [1, 0]);
     }
 
     #[test]

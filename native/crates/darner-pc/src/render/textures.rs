@@ -691,9 +691,15 @@ impl Textures {
         if let Some(now) = full {
             // (What the title's processor reads in place is written for it; one with samples is no picture that waits for anybody.)
             let all: Vec<_> = self.all().into_iter().filter(|(_, t)| !t.beside && t.in_place.is_none() && t.title.samples == 1).collect();
-            let idle: Vec<_> = all.iter().map(|(_, t)| stale::Idle { bytes: t.bytes, last: t.used.last(), back: t.back }).collect();
+            let idle: Vec<_> = all.iter().map(|(_, t)| stale::Idle { bytes: t.bytes, last: t.used.last(), back: t.back, least: t.used.is_least() }).collect();
             let go = stale::go_beside(&idle, now);
-            if super::limit::ordinary_has(go.iter().map(|&i| idle[i].bytes).sum()) {
+            let bytes: u64 = go.iter().map(|&i| idle[i].bytes).sum();
+            let room_ok = if stale::critical() {
+                super::limit::ordinary_has_under_pressure(bytes)
+            } else {
+                super::limit::ordinary_has(bytes)
+            };
+            if room_ok {
                 these.extend(go.into_iter().map(|i| all[i].clone()));
             }
         }

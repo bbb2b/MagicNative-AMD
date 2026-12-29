@@ -207,3 +207,13 @@ fn the_library_makes_a_picture_larger() {
     let complaints = gpu.complaints();
     assert!(complaints.is_empty(), "{}", complaints.join(" | "));
 }
+
+#[test]
+fn title_exposure_scales_pre_exposure_without_affecting_auto_mode() {
+    assert_eq!(effective_pre_exposure(1.0, false), 1.0);
+    assert_eq!(effective_pre_exposure(0.0, false), 0.0);
+    assert!((effective_pre_exposure(1.0, true) - TITLE_EXPOSURE_PRE_SCALE).abs() < 1e-7);
+    assert!((effective_pre_exposure(2.0, true) - 2.0 * TITLE_EXPOSURE_PRE_SCALE).abs() < 1e-7);
+    assert!((effective_pre_exposure(0.0, true) - TITLE_EXPOSURE_PRE_SCALE).abs() < 1e-7);
+    assert!((effective_pre_exposure(f32::NAN, true) - TITLE_EXPOSURE_PRE_SCALE).abs() < 1e-7);
+}

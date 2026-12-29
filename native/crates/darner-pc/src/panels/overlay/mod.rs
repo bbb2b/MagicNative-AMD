@@ -210,6 +210,25 @@ impl Facts {
         given > 0 && used.saturating_sub(self.kept.later) as f64 > given as f64 * 0.85
     }
 
+    /// One-line live bottleneck diagnosis for the F9/F3 overlay.
+    fn bottleneck_summary(&self) -> Option<(&'static str, Colour)> {
+        if self.numbers.waiting > 0 {
+            Some(("Shader compile", theme::AMBER))
+        } else if self.card.is_some_and(|[own, _]| self.full(own)) {
+            Some(("VRAM pressure", theme::CORAL))
+        } else if self.memory.is_some_and(|m| m.free < 2 << 30) {
+            Some(("RAM low", theme::AMBER))
+        } else if self.numbers.card.is_some_and(|busy| busy >= 92.0) {
+            Some(("GPU bound", theme::CYAN))
+        } else if self.numbers.card.is_some_and(|busy| busy < 85.0) && self.numbers.frame.is_some_and(|ms| ms > 16.7) {
+            Some(("CPU / record bound", theme::PINK))
+        } else if self.numbers.frame.is_some() {
+            Some(("Balanced", theme::MINT))
+        } else {
+            None
+        }
+    }
+
     /// The medium panel: what one looks at most, to be read while playing.
     fn glance(&self, look: &Look) -> Stats {
         let n = &self.numbers;
@@ -227,6 +246,9 @@ impl Facts {
         let mut meters = Vec::new();
         if look.has(Part::Gpu) {
             meters.extend(n.card.map(|busy| meter("GPU", format!("{busy:.0}%"), busy / 100.0, false)));
+            if let Some((label, colour)) = self.bottleneck_summary() {
+                meters.push(small("Limit", label.into(), colour));
+            }
         }
         if let Some([own @ [used, given], _]) = self.card.filter(|_| look.has(Part::Memory)) {
             meters.push(meter("VRAM", format!("{:.1} / {:.1} GB", gigabytes(used), gigabytes(given)), share(used, given), self.full(own)));
@@ -312,6 +334,9 @@ impl Facts {
                 ]);
             }
             rows.extend(n.card.map(|busy| small("GPU", format!("{busy:.0}%"), theme::MUTED)));
+            if let Some((label, colour)) = self.bottleneck_summary() {
+                rows.push(small("Limit", label.into(), colour));
+            }
             rows.extend(self.lanes.map(|lanes| metric("PCIe lanes", format!("only {lanes}"), theme::CORAL)));
             parts.push(rows);
         }

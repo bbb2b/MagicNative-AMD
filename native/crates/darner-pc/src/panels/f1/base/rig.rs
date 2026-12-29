@@ -165,6 +165,31 @@ impl Gpu {
         self.name.to_ascii_lowercase().contains("laptop")
     }
 
+    /// AMD Radeon architecture generation (`RDNA 2`, `RDNA 3`, `RDNA 4`, or `Radeon`).
+    /// Returns `None` for non-AMD GPUs.
+    pub fn radeon_arch(&self) -> Option<&'static str> {
+        if self.vendor_id != AMD {
+            return None;
+        }
+        match self.device_id {
+            0x7550..=0x759f => Some("RDNA 4"),
+            0x744c | 0x747e | 0x73f0 | 0x7480 | 0x7483 | 0x7499 | 0x749f => Some("RDNA 3"),
+            0x73a0..=0x73ff | 0x7420..=0x743f | 0x163f | 0x1435 | 0x1681 | 0x164e | 0x13c0 | 0x1506 => Some("RDNA 2"),
+            _ => {
+                let upper = self.name.to_ascii_uppercase();
+                if upper.contains("RX 9") {
+                    Some("RDNA 4")
+                } else if upper.contains("RX 7") {
+                    Some("RDNA 3")
+                } else if upper.contains("RX 6") {
+                    Some("RDNA 2")
+                } else {
+                    Some("Radeon")
+                }
+            }
+        }
+    }
+
     /// The budget, or when unknown play-rig's estimate from the card's own memory (93.3 %).
     pub fn budget_or_estimate(&self) -> (u64, bool) {
         match self.budget_mb {
@@ -379,6 +404,8 @@ pub struct Recommendation {
     pub budget_known: bool,
     /// The card's RTX generation (20, 30, 40, 50), when it is an RTX card.
     pub rtx_series: Option<u32>,
+    /// AMD Radeon architecture (`RDNA 2`, `RDNA 3`, `RDNA 4`, or `Radeon`), when it is an AMD card.
+    pub amd_arch: Option<&'static str>,
     /// The F1 preset the tier starts from.
     pub base: &'static str,
     /// What F1's PRESETS shows: `base`, or `custom` when a row of it was changed.
@@ -452,6 +479,8 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
 
     // The caps.
     let rtx = hw.gpu.as_ref().and_then(Gpu::rtx);
+    let amd_arch = hw.gpu.as_ref().and_then(Gpu::radeon_arch);
+    let is_amd = amd_arch.is_some();
     let mut tier = budget_tier;
     let mut cap = |most: Tier, why: String| {
         if tier > most {
@@ -460,13 +489,23 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
         }
     };
     if hw.ram_mb > 0 && hw.ram_mb <= RAM_16_GB_MB {
-        cap(
-            Tier::T1,
-            format!(
-                "{} of memory: 16 GB PCs sat near 10 fps and crashed in the city, whatever the card ({PLAYERS})",
-                gb(hw.ram_mb)
-            ),
-        );
+        if is_amd {
+            cap(
+                Tier::T2,
+                format!(
+                    "{} of memory on AMD Radeon: capped at tier 2 so 12+ GB cards keep Series X while avoiding 4K RAM pressure",
+                    gb(hw.ram_mb)
+                ),
+            );
+        } else {
+            cap(
+                Tier::T1,
+                format!(
+                    "{} of memory: 16 GB PCs sat near 10 fps and crashed in the city, whatever the card ({PLAYERS})",
+                    gb(hw.ram_mb)
+                ),
+            );
+        }
     }
     if hw.gpu.as_ref().is_some_and(Gpu::laptop) {
         cap(
@@ -481,6 +520,7 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
                 "RTX {series} series: fps follows the generation more than the memory, a 24 GB RTX 3090 ran like an 8 GB card ({PLAYERS})"
             ),
         ),
+        (Some(_), None) if is_amd => {}
         (Some(g), None) if g.vendor_id != NVIDIA => cap(
             Tier::T2,
             format!(
@@ -492,8 +532,8 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
         _ => {}
     }
 
-    // (A start without picks is a Series X on more than 8 GB: a pick is no step down from that where DLSS is to be had.)
-    let base = if tier == Tier::T2 && rtx.is_some() { "high" } else { tier.base_preset() };
+    // (A start without picks is a Series X on more than 8 GB: a pick is no step down from that where DLSS or FSR/XeSS is to be had.)
+    let base = if tier == Tier::T2 && (rtx.is_some() || is_amd) { "high" } else { tier.base_preset() };
     let base_rows = settings::preset_rows(base).unwrap_or(&[]);
     let mut rows: Vec<(&'static str, &'static str)> = base_rows.to_vec();
     let set =
@@ -511,6 +551,13 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
     ));
 
     match tier {
+        Tier::T0 if is_amd => {
+            set(&mut rows, CONSOLE, "series-s");
+            set(&mut rows, S_RES, "720");
+            set(&mut rows, DLSS, "performance");
+            set(&mut rows, "DARNER_TEXTURE_QUALITY", "low");
+            reasons.push("tier 0 AMD: 6 GB Radeon with Series S, 8 MiB auto texture heaps, and FSR/XeSS Performance".to_owned());
+        }
         Tier::T0 if rtx.is_some() => {
             // What the 4-6 GB laptops ended on: the cheapest scene with DLSS Ultra Performance.
             set(&mut rows, S_RES, "360");
@@ -519,20 +566,52 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
                 "tier 0: Series S at 640x360 with DLSS Ultra Performance and low textures, what 4-6 GB laptops ended on at 9-20 fps ({PLAYERS})"
             ));
         }
+        Tier::T1 if is_amd => {
+            set(&mut rows, CONSOLE, "series-s");
+            set(&mut rows, S_RES, "720");
+            set(&mut rows, DLSS, "quality");
+            set(&mut rows, "DARNER_TEXTURE_QUALITY", "half");
+            reasons.push("tier 1 AMD: 8 GB Radeon with Series S, 16 MiB auto texture heaps, and FSR/XeSS Quality".to_owned());
+        }
+        Tier::T2 if is_amd => {
+            set(&mut rows, DLSS, "quality");
+            set(&mut rows, "DARNER_TEXTURE_QUALITY", "medium");
+            reasons.push("tier 2 AMD: 10-12 GB Radeon with Series X and FSR/XeSS Quality".to_owned());
+        }
         Tier::T2 if rtx.is_some() => {
             reasons.push("tier 2: Series X with DLSS Quality".to_owned());
             if rtx.is_some_and(|(series, _)| series >= 40) {
                 set(&mut rows, "DARNER_TEXTURE_QUALITY", "");
             }
         }
+        Tier::T3 if is_amd => {
+            let arch = amd_arch.unwrap_or("Radeon");
+            let mode = if hw.monitor.is_some_and(|m| m.height > 0 && m.height < 1440) && matches!(arch, "RDNA 3" | "RDNA 4") {
+                "dlaa"
+            } else {
+                "quality"
+            };
+            set(&mut rows, DLSS, mode);
+            set(&mut rows, "DARNER_TEXTURE_QUALITY", "");
+            if arch == "RDNA 4" {
+                reasons.push("tier 3 AMD RDNA 4: 16 GB Radeon with Series X, full textures, and native FSR 4 / XeSS SR".to_owned());
+            } else {
+                reasons.push(format!("tier 3 AMD {arch}: 16 GB Radeon with Series X, full textures, and FSR/XeSS"));
+            }
+        }
         Tier::T3 => {
             set(&mut rows, DLSS, "quality");
             reasons.push("tier 3: DLSS Quality, as play-rig picks".to_owned());
         }
+        Tier::T4 if is_amd => {
+            set(&mut rows, DLSS, "quality");
+            set(&mut rows, "DARNER_TEXTURE_QUALITY", "");
+            reasons.push("tier 4 AMD: 20-24 GB Radeon with Series X, full textures, and FSR/XeSS Quality".to_owned());
+        }
         _ => {}
     }
     let height = hw.monitor.map(|m| m.height).filter(|h| *h > 0);
-    if tier >= Tier::T3 || (tier == Tier::T2 && rtx.is_some()) {
+    if tier >= Tier::T3 || (tier == Tier::T2 && (rtx.is_some() || is_amd)) {
         // 4K only where the monitor shows it (or is unknown); else what it has the lines for.
         let res = match height {
             Some(h) if h < 1440 => "1080to1440",
@@ -559,6 +638,14 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
 
     match (hw.gpu.as_ref(), rtx) {
         (Some(_), Some((series, _))) => reasons.push(format!("RTX {series} series: DLSS")),
+        (Some(_), None) if is_amd => {
+            let arch = amd_arch.unwrap_or("Radeon");
+            if arch == "RDNA 4" {
+                reasons.push("AMD RDNA 4: native FSR 4 / XeSS 2.0.2 SR".to_owned());
+            } else {
+                reasons.push(format!("AMD {arch}: FSR 3 / XeSS 2.0.2 SR"));
+            }
+        }
         (gpu, _) => {
             set(&mut rows, CONSOLE, "series-s");
             set(&mut rows, S_RES, "720");
@@ -611,8 +698,12 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
         }
         None => {
             extra.push((FRAMEGEN, "0"));
-            reasons
-                .push("frame generation off (FSR 3 frame generation in F1 if wanted)".to_owned());
+            let fg_note = if is_amd {
+                "frame generation off (FSR 3 / XeSS frame generation available in F1)"
+            } else {
+                "frame generation off (FSR 3 frame generation in F1 if wanted)"
+            };
+            reasons.push(fg_note.to_owned());
         }
     }
     if let Some(m) = hw.monitor.filter(|m| m.refresh_hz >= 100) {
@@ -678,6 +769,7 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
         budget_mb,
         budget_known,
         rtx_series: rtx.map(|(series, _)| series),
+        amd_arch,
         base,
         preset,
         settings: all,
@@ -959,7 +1051,13 @@ pub fn summary(rec: &Recommendation) -> String {
 /// The same as one short line for F1's box, without the reasons:
 /// "Preset low for 7.2 GB video memory, RTX 20 series".
 pub fn short_summary(rec: &Recommendation) -> String {
-    let card = rec.rtx_series.map_or_else(String::new, |s| format!(", RTX {s} series"));
+    let card = if let Some(s) = rec.rtx_series {
+        format!(", RTX {s} series")
+    } else if let Some(arch) = rec.amd_arch {
+        format!(", AMD {arch}")
+    } else {
+        String::new()
+    };
     format!("Preset {} for {} video memory{card}", rec.preset, gb(rec.budget_mb))
 }
 
@@ -1170,4 +1268,67 @@ fn monitor() -> Option<Monitor> {
     // SAFETY: a sized structure the call fills in; no device name: the main monitor.
     let ok = unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut mode) } != 0;
     (ok && mode.dmPelsHeight > 0).then_some(Monitor { width: mode.dmPelsWidth, height: mode.dmPelsHeight, refresh_hz: mode.dmDisplayFrequency })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amd_hw(name: &str, device_id: u32, dedicated_mb: u64, budget_mb: u64, ram_mb: u64, monitor: (u32, u32)) -> Hardware {
+        Hardware {
+            gpu: Some(Gpu {
+                name: name.to_owned(),
+                vendor_id: AMD,
+                device_id,
+                dedicated_mb,
+                budget_mb: Some(budget_mb),
+            }),
+            ram_mb,
+            monitor: Some(Monitor { width: monitor.0, height: monitor.1, refresh_hz: 144 }),
+            ..Default::default()
+        }
+    }
+
+    fn pick<'a>(picks: &'a [(&'static str, &'static str)], key: &str) -> &'a str {
+        picks.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap_or("")
+    }
+
+    #[test]
+    fn amd_radeon_tiers_cover_6g_to_24g() {
+        // 6 GB RDNA 2 -> T0
+        let r6 = recommend(&amd_hw("AMD Radeon RX 6500 XT", 0x743f, 6144, 5400, 16384, (1920, 1080)));
+        let p6 = base_picks(&r6);
+        assert_eq!(r6.tier, Tier::T0);
+        assert_eq!(r6.amd_arch, Some("RDNA 2"));
+        assert_eq!((pick(&p6, CONSOLE_ROW), pick(&p6, RESOLUTION_ROW), pick(&p6, MODE_ROW), pick(&p6, TEXTURE_ROW)), ("series-s", "1920x1080", "performance", "2 levels down"));
+
+        // 8 GB RX 6650 XT -> T1
+        let r8 = recommend(&amd_hw("AMD Radeon RX 6650 XT", 0x73ef, 8192, 6700, 16384, (1920, 1080)));
+        let p8 = base_picks(&r8);
+        assert_eq!(r8.tier, Tier::T1);
+        assert_eq!(r8.amd_arch, Some("RDNA 2"));
+        assert_eq!((pick(&p8, CONSOLE_ROW), pick(&p8, RESOLUTION_ROW), pick(&p8, MODE_ROW), pick(&p8, TEXTURE_ROW)), ("series-s", "1920x1080", "quality", "1 level down"));
+        assert!(short_summary(&r8).contains("AMD RDNA 2"));
+
+        // 12 GB RX 6700 XT (16 GB RAM, 1440p) -> T2 Series X
+        let r12 = recommend(&amd_hw("AMD Radeon RX 6700 XT", 0x73df, 12288, 11200, 16384, (2560, 1440)));
+        let p12 = base_picks(&r12);
+        assert_eq!(r12.tier, Tier::T2);
+        assert_eq!((pick(&p12, CONSOLE_ROW), pick(&p12, RESOLUTION_ROW), pick(&p12, MODE_ROW), pick(&p12, TEXTURE_ROW)), ("series-x", "2560x1440", "quality", "1 level down"));
+
+        // 16 GB RX 9070 XT (32 GB RAM, 1440p) -> T3 Series X RDNA 4
+        let r16 = recommend(&amd_hw("AMD Radeon RX 9070 XT", 0x7550, 16384, 15200, 32768, (2560, 1440)));
+        let p16 = base_picks(&r16);
+        assert_eq!(r16.tier, Tier::T3);
+        assert_eq!(r16.amd_arch, Some("RDNA 4"));
+        assert_eq!((pick(&p16, CONSOLE_ROW), pick(&p16, RESOLUTION_ROW), pick(&p16, MODE_ROW), pick(&p16, TEXTURE_ROW)), ("series-x", "2560x1440", "quality", "full"));
+        assert!(short_summary(&r16).contains("AMD RDNA 4"));
+
+        // 24 GB RX 7900 XTX (32 GB RAM, 4K) -> T4 Series X 4K RDNA 3
+        let r24 = recommend(&amd_hw("AMD Radeon RX 7900 XTX", 0x744c, 24576, 22800, 32768, (3840, 2160)));
+        let p24 = base_picks(&r24);
+        assert_eq!(r24.tier, Tier::T4);
+        assert_eq!(r24.amd_arch, Some("RDNA 3"));
+        assert_eq!((pick(&p24, CONSOLE_ROW), pick(&p24, RESOLUTION_ROW), pick(&p24, MODE_ROW), pick(&p24, TEXTURE_ROW)), ("series-x", "3840x2160", "quality", "full"));
+    }
 }

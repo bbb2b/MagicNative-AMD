@@ -48,6 +48,8 @@ pub enum Target {
     Exposure,
     /// How warm the finished picture is under the interface: -1 (blue) to 1 (yellow).
     Warmth,
+    /// PengVIn natural-light color filter (removes warm yellow-green tint, preserves highlights): 0 off, 1 on.
+    ColorFilter,
     /// Where the radar lies on a picture wider than the interface: 0 in the interface's corner, 1 in the picture's.
     HudPlacement,
     /// How large the radar is: 0.5 to 1.5 of its usual size.
@@ -182,6 +184,7 @@ impl Target {
             Target::Sharpening => Some("0.2"),
             Target::Exposure => Some("0.0 EV"),
             Target::Warmth => Some("0%"),
+            Target::ColorFilter => Some("off"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::RayReconstruction | Target::Fsr4Int8 => Some("off"),
@@ -230,6 +233,7 @@ impl Target {
             | Target::Sharpening
             | Target::Exposure
             | Target::Warmth
+            | Target::ColorFilter
             | Target::HudPlacement
             | Target::HudScale
             | Target::NvapiCvv
@@ -688,7 +692,7 @@ pub fn anothers_key(key: &str) -> bool {
 /// version before this one. Who still had it saw frame generation switched on, and none was made.)
 pub fn anothers_value(key: &str, value: &str) -> bool {
     let of: &[&str] = match key {
-        "upscaler" => &["dittosr", "xess"],
+        "upscaler" => &["dittosr"],
         "frame_generator" => &["mvfg", "ditto"],
         _ => &[],
     };
@@ -784,9 +788,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS or FSR to change the render scale.",
+        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR, or XeSS to change the render scale.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Reset,
         env: Some("DARNER_UPSCALER"),
     },
@@ -956,6 +960,16 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "color_filter",
+        page: Page::Picture,
+        label: "Natural color filter",
+        about: "Removes the title's warm yellow-green tint with highlight-preserving white balance, vibrance, and contrast (from PengVIn), not the interface over it.",
+        target: Target::ColorFilter,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("DARNER_COLOR_FILTER"),
     },
     Setting {
         key: "exposure",
