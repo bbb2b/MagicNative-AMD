@@ -1,0 +1,52 @@
+name: Release launcher
+
+on:
+  push:
+    tags: ["launcher-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+      - name: Generate icon from base64 logo asset
+        shell: pwsh
+        working-directory: launcher
+        run: |
+          $js = Get-Content src/assets/logo-data.js -Raw
+          $b64 = [regex]::Match($js, 'base64,([A-Za-z0-9+/=]+)').Groups[1].Value
+          New-Item -ItemType Directory -Force src-tauri/icons | Out-Null
+          [IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String($b64))
+      - name: Install Tauri CLI
+        working-directory: launcher
+        run: npm install
+      - name: Build NSIS installer
+        working-directory: launcher
+        run: npx tauri build --target x86_64-pc-windows-msvc
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe |
+            ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash)  $($_.Name)" } |
+            Out-File -Encoding ascii SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            launcher/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            SHA256SUMS.txt
