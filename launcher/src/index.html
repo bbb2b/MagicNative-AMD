@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<link rel="icon" id="favicon" type="image/png" href="">
+<title>MagicNative-AMD 启动器</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="intro-playing">
+
+<!-- 正式标志：用户在 Flow 选中的原素材图片（transparent logo），不重绘 -->
+<div class="stage">
+<div class="window" id="window">
+
+  <div class="titlebar">
+    <img class="mark" src="" data-logo alt="" aria-hidden="true">
+    <span class="tname">MagicNative</span>
+    <span class="amd-badge" aria-label="AMD 版">AMD</span>
+    <nav class="nav" id="nav" aria-label="启动器导航">
+      <button class="on" data-page="home">开始游戏</button>
+      <button data-page="profiles">配置</button>
+      <button data-page="settings">设置</button>
+      <button data-page="saves">存档</button>
+      <button data-page="mods">模组</button>
+      <button data-page="logs">日志</button>
+      <button data-page="about">关于</button>
+    </nav>
+    <div class="profile-wrap">
+      <button class="profile-btn" id="btnProfile" aria-haspopup="menu" aria-expanded="false" aria-label="当前配置">
+        <span class="pl" id="profileLabel">默认配置</span><span class="chev">▾</span>
+      </button>
+      <div class="menu profile-menu" id="profileMenu" role="menu"></div>
+    </div>
+    <div class="winbtns" aria-hidden="true"><span>—</span><span>▢</span><span>✕</span></div>
+  </div>
+
+  <div class="shell">
+    <main class="main" id="main">
+
+      <!-- ============ 开始游戏 ============ -->
+      <section class="page on" id="page-home">
+        <div class="home-head">
+          <div class="home-title">
+            <img class="home-mark" src="" data-logo alt="" aria-hidden="true">
+            <div class="ht-text">
+              <h2>MagicNative-AMD <span class="num" style="font-size:var(--fs-3);color:var(--text-tertiary);font-weight:550">v1.1.0</span></h2>
+              <p class="lede">已就绪，可以直接进。目标是市区稳住 30 帧、画质不降——市区还差 10 帧，异步计算还在修，这版先别开它。</p>
+            </div>
+          </div>
+          <p class="statusline">RX 6650 XT · 显存日常 <b>6.0 / 6.8 GB</b>（浮动 5.9–6.1，最低 5.4）· GPU busy <b>29 ms</b> · 海边 <b>38–40</b> / 城镇 <b>25</b> / 市区 <b>20</b> FPS</p>
+
+          <div class="playbar">
+          <button class="btn primary" id="btnPlay"><span class="play"></span><span>开始游戏</span></button>
+          <p class="pmeta">上次游玩：昨晚 23:41 · 城镇边缘存档 · <b id="heroPreset">默认配置 · 1080p · FSR 4 INT8 极致画质 77%</b></p>
+          <div class="more-wrap">
+            <button class="btn ghost more" id="btnMore" aria-haspopup="menu" aria-expanded="false" aria-label="更多启动操作" title="更多启动操作">更多启动操作 ▾</button>
+            <div class="menu" id="moreMenu" role="menu">
+              <button data-act="folder">打开游戏目录</button>
+              <button data-act="verify">验证文件完整性</button>
+              <button data-act="shader">模拟首次启动准备<span>约 11 分钟</span></button>
+              <hr>
+              <button data-act="diag">导出诊断包<span>给排查用</span></button>
+              <button data-act="replay">重播进场动画</button>
+            </div>
+          </div>
+          </div>
+        </div>
+
+        <div class="cols">
+          <div>
+            <div class="sec">
+              <h3>启动前检查</h3>
+              <div class="row">
+                <div class="rt"><b>着色器缓存</b><span>12,408 个已按这张显卡预编译，进游戏不用现编译</span></div>
+                <div class="rend"><span class="state ok">就绪</span></div>
+              </div>
+              <div class="row">
+                <div class="rt"><b>存档备份</b><span>昨晚退出时备了一份，进剧情前还会再备</span></div>
+                <div class="rend"><button class="btn text" data-goto="saves">查看备份</button></div>
+              </div>
+              <div class="row">
+                <div class="rt"><b>异步计算</b><span>还没开。开了能填掉帧时间里的空等，但现在会闪退</span></div>
+                <div class="rend"><span class="state warn">未开启</span><button class="btn text" data-goto="settings">看说明</button></div>
+              </div>
+            </div>
+
+            <div class="sec">
+              <h3>这台机器的实测（超高质量，1080p）</h3>
+              <div class="row"><div class="rt"><b>海边桥上</b><span>开阔场景，管线本身没问题</span></div><div class="rend"><span class="fps num">38–40 <small>帧</small></span></div></div>
+              <div class="row"><div class="rt"><b>城镇</b><span>帧时间约 40ms，其中 GPU 干活 29ms</span></div><div class="rend"><span class="fps num">25 <small>帧</small></span></div></div>
+              <div class="row"><div class="rt"><b>市区开车</b><span>建筑和车流一密，空等和流式加载一起涨</span></div><div class="rend"><span class="fps num low">20 <small>帧</small></span></div></div>
+              <p class="note">差的这 10 帧主要卡在异步计算没开、那约 <b>11ms</b> 的空等上。空泡是最便宜的性能，填上它一分画质不伤。</p>
+            </div>
+          </div>
+
+          <div>
+            <div class="sec">
+              <h3>硬件遥测</h3>
+              <div class="kv"><span class="k">显卡</span><span class="v">RX 6650 XT · 8GB</span></div>
+              <div class="kv"><span class="k">架构</span><span class="v">RDNA 2 · 驱动 <span class="num">25.12.1</span></span></div>
+              <div class="kv"><span class="k">ReBAR</span><span class="v" style="color:var(--status-ok);font-weight:600">已开启</span></div>
+              <div class="kv"><span class="k">GPU busy</span><span class="v num">29 ms（城镇中位）</span></div>
+              <div style="padding:12px 0 2px">
+                <div style="display:flex;justify-content:space-between;align-items:baseline">
+                  <span style="font-size:var(--fs-1);color:var(--text-tertiary)">显存占用（日常）</span>
+                  <span class="num" style="font-weight:650">6.0 <span style="color:var(--text-tertiary);font-weight:500">/ 6.8 GB</span></span>
+                </div>
+                <div class="meter" role="img" aria-label="显存日常占用约 6.0GB，可用 6.8GB，最低记录 5.4GB"><i style="width:88.2%"></i><span class="tick" style="left:79.4%"></span></div>
+                <p class="meter-note">日常在 5.9–6.1 之间浮动，绿线是最低记录 5.4。剩下约 0.8GB 是留给过剧情峰值的。</p>
+              </div>
+            </div>
+
+            <div class="sec">
+              <h3>快捷入口</h3>
+              <button class="linkrow" id="qEnv"><span class="lt">环境检查</span><span class="ln ok">就绪</span><span class="chev">›</span></button>
+              <button class="linkrow" id="qFiles"><span class="lt">打开游戏目录</span><span class="ln num">D:\Games\MagicNative</span><span class="chev">›</span></button>
+              <button class="linkrow" data-goto="saves"><span class="lt">备份存档</span><span class="ln" id="qSaveNote">3 份备份</span><span class="chev">›</span></button>
+              <button class="linkrow" id="qCommunity"><span class="lt">社区</span><span class="ln">测试与反馈</span><span class="chev">›</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 配置 ============ -->
+      <section class="page" id="page-profiles">
+        <h2>配置</h2>
+        <p class="lede">每份配置是一个 JSON 文件。选好一份，下次启动就按它来；切换前会自动备份当前存档。</p>
+        <div class="prof-layout">
+          <div>
+            <div class="toolbar" style="margin-bottom:10px">
+              <button class="btn small" id="btnImport">导入 JSON</button>
+              <button class="btn small" id="btnNewProfile">新建配置</button>
+              <input type="file" id="fileImport" accept=".json,application/json" hidden>
+            </div>
+            <div class="prof-list" id="profList"></div>
+          </div>
+          <div id="profDetail"></div>
+        </div>
+      </section>
+
+      <!-- ============ 设置 ============ -->
+      <section class="page" id="page-settings">
+        <div class="page-head">
+          <div class="ph-text">
+            <h2>设置</h2>
+            <p class="lede">按这张 8GB 卡的真实预算调：实际能用的显存约 6.8GB，日常占 5.9–6.1GB。</p>
+          </div>
+          <button class="btn text" id="btnResetSet">恢复默认</button>
+        </div>
+        <p class="set-status" id="setStatus" role="status">所有设置即时生效 · <b>已保存</b></p>
+
+        <div class="set-layout">
+          <div class="set-rail">
+            <label class="search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+              <input id="setSearch" type="search" placeholder="搜索设置" aria-label="搜索设置">
+            </label>
+            <nav class="set-cats" id="setCats" aria-label="设置分类">
+              <button class="on" data-cat="display">画面</button>
+              <button data-cat="tier">显存档位</button>
+              <button data-cat="upscale">超分与帧生成</button>
+              <button data-cat="rt">光线追踪</button>
+              <button data-cat="world">世界与纹理</button>
+              <button data-cat="compat">性能与兼容</button>
+              <button data-cat="launcher">启动器</button>
+            </nav>
+            <div class="set-estimate">
+              显存预估<br><b class="num">6.0 / 6.8 GB</b> · 日常浮动 5.9–6.1
+              <div class="meter" role="img" aria-label="显存预估 6.0GB，可用 6.8GB，日常浮动 5.9 到 6.1GB"><i style="width:88.2%"></i><span class="tick" style="left:79.4%"></span></div>
+              <p class="meter-note">绿线是最低记录 5.4GB，余量留给过剧情的峰值。</p>
+            </div>
+          </div>
+
+          <div class="set-main" id="setMain">
+            <p class="set-empty" id="setEmpty">没有匹配的设置。换个词试试，比如「显存」或「超分」。</p>
+
+            <section class="set-sec" id="set-display" data-cat="display">
+              <h3>画面</h3>
+              <p class="snote">输出和显示器一致，不做拉伸；超分细节在「超分与帧生成」里调。</p>
+              <div class="row" data-search="输出分辨率 1080p 1440p 720p 画面">
+                <div class="rt"><b>输出分辨率</b><span>和显示器一致，不做拉伸</span></div>
+                <div class="rend seg" data-seg data-label="输出分辨率"><button>720p</button><button class="on">1080p</button><button>1440p</button></div>
+              </div>
+              <div class="row" data-search="动态模糊 motion blur 画面">
+                <div class="rt"><b>动态模糊</b><span>默认关。开车时速度感更强，晕 3D 的人建议关</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="false" aria-label="动态模糊" data-set-switch></button></div>
+              </div>
+            </section>
+
+            <section class="set-sec" id="set-tier" data-cat="tier">
+              <h3>显存档位</h3>
+              <p class="snote">按显卡显存选一档，纹理池大小和剧情预留会跟着走。</p>
+              <div class="tiers" id="tiers" role="radiogroup" aria-label="显存档位">
+                <button class="tier" role="radio" aria-checked="false" data-tier="6GB Compact" data-search="6gb compact 小显存 纹理池">
+                  <span class="radio"><i></i></span>
+                  <span class="tt"><b>6 GB · Compact</b><span>纹理池收紧，剧情预留优先。最低记录 5.4GB 说明有机会，但我还不敢当卖点喊。</span></span>
+                </button>
+                <button class="tier on" role="radio" aria-checked="true" data-tier="8GB Balanced" data-search="8gb balanced 6650">
+                  <span class="radio"><i></i></span>
+                  <span class="tt"><b>8 GB · Balanced</b><span>1080p 输出，日常约 6.0GB。海边 38–40、城镇 25、市区 20 帧就是这一档测的。</span></span>
+                  <span class="ttag">这台机器</span>
+                </button>
+                <button class="tier" role="radio" aria-checked="false" data-tier="12GB High" data-search="12gb high 纹理">
+                  <span class="radio"><i></i></span>
+                  <span class="tt"><b>12 GB · High</b><span>纹理池放宽，特写镜头不用和世界抢预算，过剧情更从容。</span></span>
+                </button>
+                <button class="tier" role="radio" aria-checked="false" data-tier="16GB+ Ultra" data-search="16gb ultra 拉满">
+                  <span class="radio"><i></i></span>
+                  <span class="tt"><b>16 GB+ · Ultra</b><span>预算不再是瓶颈，帧数只看 GPU 本身。</span></span>
+                </button>
+              </div>
+              <div class="budget-row" data-search="显存预算 纹理池 剧情预留 分解" >
+                <div class="rt"><b>显存预算分解（可用 6.8 GB）</b><span>日常合计约 6.0GB，剩下 0.8GB 是剧情预留。过剧情爆显存，靠的就是这截加上预算切换。</span></div>
+                <div class="stack" aria-hidden="true">
+                  <i style="width:32.4%;background:#5b7d8c"></i><i style="width:20.6%;background:#7d8c5b"></i>
+                  <i style="width:14.7%;background:#a97a55"></i><i style="width:11.8%;background:#6b5a7d"></i>
+                  <i style="width:8.7%;background:#4a4a55"></i><i style="width:11.8%;background:#0a0a0c"></i>
+                </div>
+                <div class="legend num">
+                  <span><i style="background:#5b7d8c"></i>纹理池 2.2</span>
+                  <span><i style="background:#7d8c5b"></i>几何常驻 1.4</span>
+                  <span><i style="background:#a97a55"></i>渲染目标 1.0</span>
+                  <span><i style="background:#6b5a7d"></i>阴影/探针 0.8</span>
+                  <span><i style="background:#4a4a55"></i>驱动与兼容层 0.6</span>
+                  <span><i style="background:#0a0a0c;border:1px solid var(--border)"></i>剧情预留 0.8</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="set-sec" id="set-upscale" data-cat="upscale">
+              <h3>超分与帧生成</h3>
+              <p class="snote">默认 FSR 4 INT8 极致画质 77%。市区帧数不够时先降质量档，再考虑帧生成。</p>
+              <div class="row" data-search="超分 fsr xess taau 分辨率">
+                <div class="rt"><b>超分辨率</b><span>关掉就是原生渲染。开 FSR 画面软一点，帧时间稳一点</span></div>
+                <div class="rend seg" data-seg data-label="超分辨率" id="segUpscale"><button class="on">FSR</button><button>XeSS</button><button>TAAU</button><button>关闭</button></div>
+              </div>
+              <div class="row" data-search="超分质量 质量 均衡 性能">
+                <div class="rt"><b>超分质量</b><span id="upscaleQualityNote">质量越高画面越干净，帧时间越长</span></div>
+                <div class="rend seg" data-seg data-label="超分质量" id="segQuality" aria-disabled="false"><button class="on">极致画质 77%</button><button>均衡 67%</button><button>性能 50%</button></div>
+              </div>
+              <div class="row" data-search="fsr 4 int8 超分 rdna2">
+                <div class="rt"><b>FSR 4 INT8</b><span>RDNA 2 走 INT8 路径跑 FSR 4，极致画质 77% 是这一档的默认组合</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="true" aria-label="FSR 4 INT8" data-set-switch></button></div>
+              </div>
+              <div class="row" data-search="帧生成 插帧 2x 3x 拖影">
+                <div class="rt"><b>帧生成</b><span>基础帧太低时拖影明显。市区只有 20 帧时开它，画面会糊</span></div>
+                <div class="rend seg" data-seg data-label="帧生成"><button class="on">关闭</button><button>2x</button><button>3x</button></div>
+              </div>
+              <div class="row" data-search="rcas 锐化 清晰">
+                <div class="rt"><b>RCAS 锐化</b><span>把超分软掉的边缘找回来，拉太高会有白边</span></div>
+                <div class="rend">
+                  <input type="range" id="rangeRcas" min="0" max="100" value="40" aria-label="RCAS 锐化强度">
+                  <span class="range-val num" id="rcasVal">0.40</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="set-sec" id="set-rt" data-cat="rt">
+              <h3>光线追踪</h3>
+              <p class="snote">硬件光追走硬件加速；反射和阴影各吃一截预算，调之前先看显存余量。</p>
+              <div class="row" data-search="硬件光追 硬件加速 反射 rt">
+                <div class="rt"><b>硬件光追</b><span>走 RDNA 2 硬件加速单元。水面和车漆的反射更准，市区建筑密集时最吃性能</span></div>
+                <div class="rend seg" data-seg data-label="硬件光追"><button class="on">硬件加速</button><button>软件</button><button>关闭</button></div>
+              </div>
+              <div class="row" data-search="光追 阴影 rt">
+                <div class="rt"><b>光追阴影</b><span>阴影边缘更自然，代价是帧时间再涨一截</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="false" aria-label="光追阴影" data-set-switch></button></div>
+              </div>
+              <div class="row" data-search="光追采样 采样数">
+                <div class="rt"><b>采样档位</b><span>采样越高噪点越少，帧时间越长</span></div>
+                <div class="rend seg" data-seg data-label="光追采样档位"><button class="on">低</button><button>中</button><button>高</button></div>
+              </div>
+            </section>
+
+            <section class="set-sec" id="set-world" data-cat="world">
+              <h3>世界与纹理</h3>
+              <p class="snote">密度类选项直接影响市区帧数：车和人越多，CPU 和流式加载越忙。</p>
+              <div class="row" data-search="纹理质量 纹理池 特写">
+                <div class="rt"><b>纹理质量</b><span>纹理池单独预算，特写镜头优先保角色</span></div>
+                <div class="rend seg" data-seg data-label="纹理质量"><button>低</button><button class="on">标准 85%</button><button>超高</button></div>
+              </div>
+              <div class="row" data-search="视距 远景 绘制距离">
+                <div class="rt"><b>视距</b><span>看得越远，远景资产常驻越多，显存越紧</span></div>
+                <div class="rend seg" data-seg data-label="视距"><button>低</button><button class="on">标准 85%</button><button>超高</button></div>
+              </div>
+              <div class="row" data-search="人群密度 行人">
+                <div class="rt"><b>人群密度</b><span>行人多了市区更热闹，也更掉帧</span></div>
+                <div class="rend seg" data-seg data-label="人群密度"><button>低</button><button class="on">中</button><button>高</button></div>
+              </div>
+              <div class="row" data-search="车流密度 车辆 交通">
+                <div class="rt"><b>车流密度</b><span>车流和人群一起涨时，市区帧时间涨得最明显</span></div>
+                <div class="rend seg" data-seg data-label="车流密度"><button>低</button><button class="on">中</button><button>高</button></div>
+              </div>
+              <div class="row" data-search="阴影 反射 级联">
+                <div class="rt"><b>阴影与反射</b><span>远级联阴影降分辨率，近处保持原样</span></div>
+                <div class="rend seg" data-seg data-label="阴影与反射"><button>中</button><button class="on">高</button><button>超高</button></div>
+              </div>
+            </section>
+
+            <section class="set-sec" id="set-compat" data-cat="compat">
+              <h3>性能与兼容</h3>
+              <p class="snote">城镇帧时间约 40ms，GPU 干活约 29ms，剩下约 11ms 在等。这一组就是冲着那 11ms 去的。</p>
+              <div class="row" data-search="异步计算 空泡 闪退 device removed">
+                <div class="rt"><b>异步计算重叠（实验性）</b>
+                <span>让计算队列和图形队列同时干活，填掉空等。当前版本开启可能闪退（DXGI_ERROR_DEVICE_REMOVED），我还在排查。</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="false" aria-label="异步计算重叠" id="swAsync"></button></div>
+              </div>
+              <div class="row" data-search="fp16 着色器 rdna2">
+                <div class="rt"><b>FP16 着色器路径</b><span>RDNA2 的 FP16 吞吐是 FP32 两倍，材质着色重的城市场景最受益</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="true" aria-label="FP16 着色器路径" data-set-switch></button></div>
+              </div>
+              <div class="row" data-search="剧情 显存预算切换 爆显存">
+                <div class="rt"><b>剧情显存预算切换</b><span>进剧情时缩小开放世界流式池、驱逐远景资产，给剧情资产腾地方，结束再恢复</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="true" aria-label="剧情显存预算切换" data-set-switch></button></div>
+              </div>
+              <div class="row" data-search="vrs 可变速率着色">
+                <div class="rt"><b>可变速率着色（VRS）</b><span>画面边缘和远景降着色率，肉眼很难察觉，城市场景能省一截像素着色</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="false" aria-label="可变速率着色" data-set-switch></button></div>
+              </div>
+              <div class="row" data-search="性能浮层 fps 帧率显示">
+                <div class="rt"><b>游戏内性能浮层</b><span>左上角显示帧率、GPU busy 和显存占用，方便自己抓数据</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="true" aria-label="游戏内性能浮层" data-set-switch></button></div>
+              </div>
+            </section>
+
+            <section class="set-sec" id="set-launcher" data-cat="launcher">
+              <h3>启动器</h3>
+              <p class="snote">启动器本身的设置，和游戏内画质分开存。</p>
+              <div class="row" data-search="游戏目录 路径 文件夹">
+                <div class="rt"><b>游戏目录</b><span class="num">D:\Games\MagicNative</span></div>
+                <div class="rend"><button class="btn small" id="btnBrowse">浏览…</button></div>
+              </div>
+              <div class="row" data-search="检查更新 自动更新">
+                <div class="rt"><b>启动时检查更新</b><span>只检查，不自动下载；更新前会先备份存档</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="true" aria-label="启动时检查更新" data-set-switch></button></div>
+              </div>
+              <div class="row" data-search="托盘 最小化 关闭窗口">
+                <div class="rt"><b>关闭窗口时最小化到托盘</b><span>游戏运行时关掉启动器不影响游戏</span></div>
+                <div class="rend"><button class="switch" role="switch" aria-checked="false" aria-label="关闭窗口时最小化到托盘" data-set-switch></button></div>
+              </div>
+              <div class="row" data-search="着色器缓存 清理 空间">
+                <div class="rt"><b>着色器缓存</b><span>占 3.8GB。清掉之后下次启动要重新准备约 11 分钟</span></div>
+                <div class="rend"><button class="btn small" id="btnClearCache">清理缓存</button></div>
+              </div>
+              <div class="row" data-search="快捷键 键盘">
+                <div class="rt"><b>快捷键</b><span>数字键 1–7 切换页面，Esc 关闭弹窗和菜单</span></div>
+                <div class="rend"><span class="num" style="color:var(--text-secondary)">1 – 7</span></div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 存档 ============ -->
+      <section class="page" id="page-saves">
+        <h2>存档</h2>
+        <p class="lede">退出游戏、进入剧情前都会自动备份。恢复任何一份之前，当前进度也会先备一份。</p>
+        <div class="pathrow">
+          <span class="path">D:\Games\MagicNative\saves\backup</span>
+          <span class="sp"></span>
+          <button class="btn small" id="btnSaveFolder">打开存档目录</button>
+          <button class="btn small solid" id="btnBackup" style="min-height:38px">立即备份</button>
+        </div>
+        <div class="save-table" role="table" aria-label="存档备份列表">
+          <div class="save-head" role="row"><span>名称</span><span>备份时间</span><span>大小</span><span>对应配置</span><span>操作</span></div>
+          <div id="saveList"></div>
+          <p class="save-empty" id="saveEmpty">还没有备份。点「立即备份」备一份，之后退出游戏和进剧情前都会自动备份。</p>
+        </div>
+        <p class="note">最多保留 10 份，超了自动删最旧的。删除后可以撤销。</p>
+      </section>
+
+      <!-- ============ 模组 ============ -->
+      <section class="page" id="page-mods">
+        <h2>模组</h2>
+        <p class="lede">把模组文件夹拖进 <span class="num">mods</span> 目录就会出现在这里。停用的模组不加载，也不会被删掉。</p>
+        <div class="pathrow">
+          <span class="path">D:\Games\MagicNative\mods</span>
+          <span class="sp"></span>
+          <button class="btn small" id="btnModFolder">打开模组目录</button>
+          <button class="btn small" id="btnAddMod">添加模组</button>
+        </div>
+        <div class="sec list" id="modList"></div>
+        <div class="sec">
+          <h3>加载顺序</h3>
+          <p class="note" style="margin-top:6px">按列表顺序加载，后面的覆盖前面的同名文件。改完下次启动生效；和原生构建冲突时，日志里会写明是哪个文件。</p>
+          <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
+            <button class="btn small" id="btnModCheck">检查模组冲突</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 日志 ============ -->
+      <section class="page" id="page-logs">
+        <h2>日志</h2>
+        <p class="lede">上次会话的指标和记录。闪退或爆显存时，把这页复制发给排查的人，比截图有用。</p>
+        <div class="pathrow">
+          <span class="path">D:\Games\MagicNative\logs</span>
+          <span class="sp"></span>
+          <button class="btn small" id="btnClearLog">清空</button>
+          <button class="btn small" id="btnLogFolder">打开目录</button>
+          <button class="btn small" id="btnExportDiag">导出诊断报告</button>
+        </div>
+
+        <div class="metrics" aria-label="上次会话指标">
+          <div class="metric"><div class="ml">平均帧率</div><div class="mv num">31.1 <small>FPS</small></div><div class="mn">海边 38–40 · 城镇 25 · 市区 20</div></div>
+          <div class="metric"><div class="ml">GPU busy</div><div class="mv num">29 <small>ms</small></div><div class="mn">城镇场景中位值</div></div>
+          <div class="metric"><div class="ml">显存占用</div><div class="mv num">6.0<small> / 6.8 GB</small></div><div class="mn">日常 5.9–6.1 · 最低 5.4</div></div>
+          <div class="metric"><div class="ml">崩溃</div><div class="mv num">0</div><div class="mn">上次会话 0 崩溃，完整退出</div></div>
+        </div>
+
+        <div class="sec toolbar">
+          <div class="seg" id="logFilter" aria-label="严重度筛选">
+            <button class="on" data-f="all">全部</button><button data-f="info">信息</button><button data-f="warn">警告</button><button data-f="err">错误</button>
+          </div>
+          <label class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg>
+            <input id="logSearch" type="search" placeholder="搜索日志" aria-label="搜索日志">
+          </label>
+          <span class="sp"></span>
+          <button class="btn small" id="btnCopyLog">复制全部</button>
+        </div>
+        <div class="sec logbox" id="logBox"></div>
+      </section>
+
+      <!-- ============ 关于 ============ -->
+      <section class="page" id="page-about">
+        <div class="about-head">
+          <div class="amark"><img src="" data-logo alt="" aria-hidden="true"></div>
+          <div>
+            <h2>MagicNative <span class="amd-badge" aria-label="AMD 版">AMD</span> <span class="num" style="font-size:var(--fs-2);color:var(--text-tertiary);font-weight:500">v1.1.0</span></h2>
+            <p>我给 AMD 显卡做的原生构建启动器。目标是 8GB 显存、1080p 输出、不降画质——市区还差 10 帧，异步计算还在修。</p>
+          </div>
+          <span style="flex:1"></span>
+          <button class="btn" id="btnCheckUpdate">检查更新</button>
+        </div>
+
+        <div class="cols">
+          <div class="sec">
+            <h3>硬件</h3>
+            <div class="kv"><span class="k">显卡</span><span class="v">Radeon RX 6650 XT · 8GB</span></div>
+            <div class="kv"><span class="k">架构</span><span class="v">RDNA 2 · Navi 23</span></div>
+            <div class="kv"><span class="k">ReBAR</span><span class="v"><span style="color:var(--status-ok);font-weight:600">已启用</span> · 可用显存 <span class="num">6.8 GB</span></span></div>
+            <div class="kv"><span class="k">系统</span><span class="v">Windows 11 24H2 x64</span></div>
+          </div>
+          <div class="sec">
+            <h3>模块</h3>
+            <div class="kv"><span class="k">核心</span><span class="v num">v1.1.0-amd64</span></div>
+            <div class="kv"><span class="k">FSR 4 INT8</span><span class="v num">v4.0.2</span></div>
+            <div class="kv"><span class="k">RCAS</span><span class="v">FidelityFX <span class="num">1.2</span></span></div>
+            <div class="kv"><span class="k">内存保护</span><span class="v">16GB 自动保护 <span class="num">v2.1</span></span></div>
+          </div>
+        </div>
+
+        <div class="sec toolbar">
+          <a class="btn" href="https://github.com/bbb2b/MagicNative-AMD" target="_blank" rel="noopener">GitHub</a>
+          <button class="btn" id="btnChangelog">更新日志</button>
+          <button class="btn ghost" id="btnCommunity2">社区支持</button>
+          <button class="btn ghost" id="btnReplayIntro">重播进场动画</button>
+          <span class="sp"></span>
+          <span style="font-size:var(--fs-1);color:var(--text-tertiary)">MIT 许可</span>
+        </div>
+        <p class="note">反馈问题时带上日志页复制的内容和你的显卡型号，我定位会快很多。</p>
+
+        <p class="about-selfcheck">自检：D3D12 就绪 · ReBAR 6.8GB · 存档路径可写 · 异步计算安全关闭</p>
+      </section>
+
+    </main>
+  </div>
+
+  <div class="scrim" id="scrim">
+    <div class="dialog" id="dialog" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+      <h3 id="dlgTitle"></h3>
+      <div id="dlgBody"></div>
+      <div class="dacts" id="dlgActs"></div>
+    </div>
+  </div>
+
+  <div class="launch" id="launch">
+    <div class="lbox">
+      <img class="lmark" src="" data-logo alt="" aria-hidden="true">
+      <h3 id="launchTitle">正在启动</h3>
+      <p id="launchText">载入原生构建…</p>
+      <div class="lbar"><i id="launchBar"></i></div>
+      <button class="btn" id="btnLaunchBack">回到启动器</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"><span id="toastText"></span><button id="toastAct" style="display:none"></button></div>
+  <div class="tip" id="tip" role="tooltip"></div>
+
+  <!-- 进场动画层「点火」：火花亮起扩散成环，原图 logo 自中心 V 点显形，
+       红光脉冲、光扫过切面，logo 飞入顶栏，界面逐行亮起 -->
+  <div class="intro" id="intro" aria-hidden="true" title="点击跳过">
+    <div class="intro-bg"></div>
+    <div class="intro-lockup">
+      <div class="intro-markwrap">
+        <img class="intro-mark" src="" data-logo alt="" aria-hidden="true">
+        <div class="intro-sweep" aria-hidden="true"></div>
+        <div class="intro-fx" aria-hidden="true">
+          <span class="intro-ring"></span>
+          <span class="intro-ring r2"></span>
+          <span class="intro-spark"></span>
+          <span class="p" style="--dx:-72px;--dy:-44px"></span>
+          <span class="p" style="--dx:-52px;--dy:-66px;--pd:30ms"></span>
+          <span class="p" style="--dx:-18px;--dy:-80px;--pd:60ms"></span>
+          <span class="p" style="--dx:24px;--dy:-76px;--pd:20ms"></span>
+          <span class="p" style="--dx:58px;--dy:-58px;--pd:50ms"></span>
+          <span class="p" style="--dx:80px;--dy:-26px;--pd:10ms"></span>
+          <span class="p" style="--dx:84px;--dy:14px;--pd:70ms"></span>
+          <span class="p" style="--dx:52px;--dy:40px;--pd:40ms"></span>
+          <span class="p" style="--dx:14px;--dy:56px;--pd:80ms"></span>
+          <span class="p" style="--dx:-30px;--dy:50px;--pd:25ms"></span>
+          <span class="p" style="--dx:-66px;--dy:26px;--pd:55ms"></span>
+          <span class="p" style="--dx:-84px;--dy:-8px;--pd:45ms"></span>
+        </div>
+      </div>
+      <div class="intro-wordrow">
+        <span class="intro-word">MagicNative</span>
+        <span class="amd-badge intro-badge">AMD</span>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+
+
+<script src="assets/logo-data.js"></script>
+<script>document.querySelectorAll("[data-logo]").forEach(function(e){e.src=window.MN_LOGO_DATA_URI});document.getElementById("favicon").href=window.MN_LOGO_DATA_URI;document.documentElement.style.setProperty("--logo-mask","url("+window.MN_LOGO_DATA_URI+")");</script>
+<script src="app.js"></script>
+<script src="bridge.js"></script>
+</body>
+</html>
